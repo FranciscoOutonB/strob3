@@ -20,9 +20,9 @@ public enum Spatial {
         return SIMD3(sin(t) * sin(p), -cos(t), sin(t) * cos(p))
     }
 
-    /// Beam direction in world space.
+    /// Beam direction in world space (uses the physical angles, so pan/tilt invert is visible).
     public static func beamDirection(of fixture: Fixture) -> SIMD3<Double> {
-        orientation(fixture.rotation).act(localDirection(pan: fixture.state.pan, tilt: fixture.state.tilt))
+        orientation(fixture.rotation).act(localDirection(pan: fixture.physicalPan, tilt: fixture.physicalTilt))
     }
 
     /// Where the beam hits the floor (y = 0), or nil if it points upward.
@@ -36,6 +36,8 @@ public enum Spatial {
 
     /// Pan/tilt (degrees from center) that aim the fixture at `target`, picking the solution reachable
     /// within the fixture's range and closest to its current position to avoid big swings.
+    /// The geometry is solved in physical angles; the result is returned as stored (logical) values,
+    /// so an inverted fixture still lands on the target.
     public static func aim(_ fixture: Fixture, at target: Vec3) -> (pan: Double, tilt: Double)? {
         let profile = fixture.profile
         guard profile.isMovingHead else { return nil }
@@ -47,7 +49,7 @@ public enum Spatial {
         let pan0 = atan2(d.x, d.z) * 180 / .pi
         let halfPan = profile.panRange / 2 + 1e-6
         let halfTilt = profile.tiltRange / 2 + 1e-6
-        let current = (fixture.state.pan, fixture.state.tilt)
+        let current = (fixture.physicalPan, fixture.physicalTilt)
 
         var best: (pan: Double, tilt: Double)?
         var bestCost = Double.infinity
@@ -64,7 +66,7 @@ public enum Spatial {
                 }
             }
         }
-        return best
+        return best.map { fixture.logicalAngles(physicalPan: $0.pan, physicalTilt: $0.tilt) }
     }
 }
 

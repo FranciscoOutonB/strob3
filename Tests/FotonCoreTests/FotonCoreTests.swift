@@ -327,7 +327,7 @@ import simd
         ids.map { id in fixtures.first { $0.id == id }!.name }
     }
 
-    @Test func invertPanTiltFlipsOnlyDMX() {
+    @Test func invertPanTiltMirrorsMovement() {
         var f = Fixture(name: "S", profile: BuiltInLibrary.movingSpot)
         f.state.pan = 135    // 3/4 of the 540° range
         f.state.tilt = -67.5 // 1/4 of the 270° range
@@ -337,7 +337,36 @@ import simd
         f.invertTilt = true
         frame = DMXRenderer.render([f])[1]!
         #expect(frame[0] == 64 && frame[2] == 191)
-        #expect(Spatial.beamDirection(of: f) == Spatial.localDirection(pan: 135, tilt: -67.5)) // model unchanged
+        // The visualizer follows the DMX: the beam is drawn mirrored.
+        #expect(Spatial.beamDirection(of: f) == Spatial.localDirection(pan: -135, tilt: 67.5))
+    }
+
+    @Test func invertedHeadStillLandsOnTarget() {
+        let normal = Fixture(name: "N", profile: BuiltInLibrary.movingSpot, position: Vec3(1, 6, -2), rotation: Vec3(0, 20, 0))
+        var inverted = normal
+        inverted.invertPan = true
+        inverted.invertTilt = true
+        let target = Vec3(-3, 0, 2)
+        let base = [normal, inverted].map { f -> Fixture in
+            var f = f
+            f.followsTarget = true
+            return f
+        }
+        let out = Composer.compose(base: base, programmer: Programmer(), phasers: [], target: target, time: 0)
+        let expected = simd_normalize(target.simd - normal.position.simd)
+        for f in out { #expect(simd_distance(Spatial.beamDirection(of: f), expected) < 1e-9) }
+        // Stored values are mirrored, but the head physically points the same way, so the DMX matches.
+        #expect(out[1].state.pan == -out[0].state.pan)
+        #expect(DMXRenderer.render([out[0]])[1]! == DMXRenderer.render([out[1]])[1]!)
+    }
+
+    @Test func panPhaserMirrorsOnInvertedHeads() {
+        var left = Fixture(name: "L", profile: BuiltInLibrary.movingSpot)
+        left.invertPan = true
+        let right = Fixture(name: "R", profile: BuiltInLibrary.movingSpot)
+        let p = Phaser(name: "P", fixtureIDs: [left.id, right.id], attribute: .pan, form: .rampUp, speed: 1, size: 30, spread: 0)
+        let out = Composer.compose(base: [left, right], programmer: Programmer(), phasers: [p], target: .zero, time: 0.75)
+        #expect(out[0].physicalPan == -out[1].physicalPan && out[1].physicalPan != 0)
     }
 
     @Test func oldFixturesDecodeWithoutInvert() throws {

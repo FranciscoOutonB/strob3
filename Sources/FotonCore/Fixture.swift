@@ -92,6 +92,16 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
         invertTilt = try c.decodeIfPresent(Bool.self, forKey: .invertTilt) ?? false
     }
 
+    /// Angles the head really takes once pan/tilt invert is applied. Faders and phasers move the
+    /// stored values; the DMX output, the visualizer and aiming all work in physical angles.
+    public var physicalPan: Double { invertPan ? -state.pan : state.pan }
+    public var physicalTilt: Double { invertTilt ? -state.tilt : state.tilt }
+
+    /// Stored values that produce the given physical angles.
+    public func logicalAngles(physicalPan: Double, physicalTilt: Double) -> (pan: Double, tilt: Double) {
+        (invertPan ? -physicalPan : physicalPan, invertTilt ? -physicalTilt : physicalTilt)
+    }
+
     public var mode: FixtureMode { profile.modes[modeIndex] }
     public var footprint: Int { mode.channels.count }
     public var lastAddress: Int { address + footprint - 1 }

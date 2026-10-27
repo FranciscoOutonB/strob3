@@ -164,7 +164,7 @@ struct Stage3DView: NSViewRepresentable {
                 nodes[f.id] = n
                 n.root.simdPosition = SIMD3<Float>(f.position.simd)
                 n.root.simdOrientation = simd_quatf(vector: SIMD4<Float>(Spatial.orientation(f.rotation).vector))
-                let local = Spatial.localDirection(pan: f.state.pan, tilt: f.state.tilt)
+                let local = Spatial.localDirection(pan: f.physicalPan, tilt: f.physicalTilt)
                 n.pivot.simdOrientation = simd_quatf(from: SIMD3(0, -1, 0), to: SIMD3<Float>(local))
 
                 // Beam length: until it hits the floor, else 12 m.

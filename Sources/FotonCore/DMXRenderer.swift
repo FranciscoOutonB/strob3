@@ -32,11 +32,9 @@ public enum DMXRenderer {
             case .intensity:
                 normalized = dimmer
             case .pan:
-                let n = profile.panRange > 0 ? (state.pan + profile.panRange / 2) / profile.panRange : 0.5
-                normalized = fixture.invertPan ? 1 - n : n
+                normalized = profile.panRange > 0 ? (fixture.physicalPan + profile.panRange / 2) / profile.panRange : 0.5
             case .tilt:
-                let n = profile.tiltRange > 0 ? (state.tilt + profile.tiltRange / 2) / profile.tiltRange : 0.5
-                normalized = fixture.invertTilt ? 1 - n : n
+                normalized = profile.tiltRange > 0 ? (fixture.physicalTilt + profile.tiltRange / 2) / profile.tiltRange : 0.5
             case let kind where kind.isColor:
                 let v = state[kind]
                 normalized = virtualDimmer ? v * dimmer : v
