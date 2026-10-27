@@ -252,6 +252,34 @@ import simd
         #expect(off.state[.intensity] == 0)
     }
 
+    @Test func invertFlipsTheWave() {
+        var f = Fixture(name: "D", profile: BuiltInLibrary.dimmer)
+        f.state[.intensity] = 1
+        var p = Phaser(name: "P", fixtureIDs: [f.id], attribute: .dimmer, form: .square, speed: 1, size: 1)
+        p.invert = true
+        #expect(Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0].state[.intensity] == 0)
+        #expect(Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.75)[0].state[.intensity] == 1)
+    }
+
+    @Test func invertReversesTargetCircle() {
+        let head = Fixture(name: "S", profile: BuiltInLibrary.movingSpot, position: Vec3(0, 6, 0))
+        var p = Phaser(name: "C", fixtureIDs: [head.id], attribute: .targetCircle, speed: 1, size: 2, spread: 0)
+        let normal = Composer.compose(base: [head], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0]
+        p.invert = true
+        let inverted = Composer.compose(base: [head], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0]
+        #expect(abs(Spatial.floorHit(of: normal)!.z - 2) < 1e-6)
+        #expect(abs(Spatial.floorHit(of: inverted)!.z + 2) < 1e-6)
+    }
+
+    @Test func phasersWithoutInvertStillDecode() throws {
+        let p = Phaser(name: "P", fixtureIDs: [], attribute: .pan)
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
+        #expect(json["invert"] as? Bool == false)
+        json["invert"] = nil
+        let back = try JSONDecoder().decode(Phaser.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(back.invert == false && back.attribute == .pan)
+    }
+
     @Test func hueIsSaturated() {
         let (r, g, b) = Composer.hueToRGB(0)
         #expect(r == 1 && g == 0 && b == 0)

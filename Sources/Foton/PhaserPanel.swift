@@ -77,6 +77,8 @@ private struct PhaserCard: View {
             row("Spread", value: bind(\.spread), in: 0...720, text: "\(Int(phaser.spread))°")
             HStack {
                 Stepper("Alas: \(phaser.wings)", value: bind(\.wings), in: 1...8)
+                Toggle("Invertir", isOn: bind(\.invert))
+                    .help(phaser.attribute == .targetCircle ? "Gira en sentido contrario" : "Da vuelta la onda (1 − valor)")
                 Spacer()
                 Text("\(phaser.fixtureIDs.count) luminarias").font(.caption).foregroundStyle(.secondary)
             }
@@ -123,7 +125,9 @@ private struct PhasePreview: View {
             HStack(alignment: .bottom, spacing: 2) {
                 ForEach(0..<count, id: \.self) { i in
                     let phase = phaser.phase(time: phaser.running ? t : 0, index: i, count: count)
-                    let wave = phaser.attribute == .targetCircle ? 0.5 + 0.5 * sin(phase * 2 * .pi) : phaser.form.value(phase)
+                    let wave = phaser.attribute == .targetCircle
+                        ? 0.5 + 0.5 * sin((phaser.invert ? -phase : phase) * 2 * .pi)
+                        : phaser.wave(phase)
                     RoundedRectangle(cornerRadius: 2)
                         .fill(phaser.attribute == .hue ? hue(wave) : Color.accentColor)
                         .frame(height: 3 + 17 * wave)

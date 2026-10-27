@@ -57,6 +57,8 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
     public var spread: Double
     /// Mirrors the spread in N blocks (1 = no wings).
     public var wings: Int
+    /// Flips the wave (1 − value); for the target circle it reverses the direction.
+    public var invert = false
     public var running: Bool
 
     public init(name: String, fixtureIDs: [UUID], attribute: PhaserAttribute, form: PhaserForm? = nil,
@@ -77,6 +79,32 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
         self.spread = spread
         self.wings = wings
         self.running = running
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, fixtureIDs, attribute, form, speed, size, spread, wings, invert, running
+    }
+
+    /// `invert` may be missing in shows saved before it existed.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        fixtureIDs = try c.decode([UUID].self, forKey: .fixtureIDs)
+        attribute = try c.decode(PhaserAttribute.self, forKey: .attribute)
+        form = try c.decode(PhaserForm.self, forKey: .form)
+        speed = try c.decode(Double.self, forKey: .speed)
+        size = try c.decode(Double.self, forKey: .size)
+        spread = try c.decode(Double.self, forKey: .spread)
+        wings = try c.decode(Int.self, forKey: .wings)
+        invert = try c.decodeIfPresent(Bool.self, forKey: .invert) ?? false
+        running = try c.decode(Bool.self, forKey: .running)
+    }
+
+    /// Wave value 0…1 at `phase`, after inversion.
+    public func wave(_ phase: Double) -> Double {
+        let v = form.value(phase)
+        return invert ? 1 - v : v
     }
 
     /// Phase offset (0…1) of the fixture at `index` in `count`, honouring wings.
@@ -132,7 +160,7 @@ public enum Composer {
     }
 
     static func apply(_ p: Phaser, phase: Double, to f: inout Fixture, target: Vec3, previous: FixtureState?) {
-        let wave = p.form.value(phase)
+        let wave = p.wave(phase)
         switch p.attribute {
         case .dimmer:
             f.state[.intensity] = f.state[.intensity] * (1 - p.size + p.size * wave)
@@ -151,7 +179,7 @@ public enum Composer {
             f.state[.blue] = b
         case .targetCircle:
             guard f.profile.isMovingHead else { return }
-            let angle = phase * 2 * .pi
+            let angle = (p.invert ? -phase : phase) * 2 * .pi
             let point = Vec3(target.simd + SIMD3(cos(angle), 0, sin(angle)) * p.size)
             aim(&f, at: point, previous: previous)
         }
