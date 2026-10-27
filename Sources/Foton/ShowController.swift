@@ -26,7 +26,27 @@ final class ShowController {
         }
     }
 
-    var selection: Set<UUID> = []
+    var selection: Set<UUID> = [] {
+        didSet { syncSelectionOrder() }
+    }
+    /// Selection in the order fixtures were picked; drives phaser spread and groups.
+    private(set) var selectionOrder: [UUID] = []
+
+    /// Operator edits on top of playback, until Clear.
+    @ObservationIgnored private var programmerStorage = Programmer()
+    var programmer: Programmer {
+        _ = structureRevision
+        return programmerStorage
+    }
+
+    /// What goes out: playback → programmer → aiming → phasers. Recomputed every engine frame.
+    @ObservationIgnored private(set) var outputFixtures: [Fixture] = []
+    @ObservationIgnored private var lastStructureRevision = 0
+    /// `outputFixtures` for SwiftUI views that animate.
+    var liveFixtures: [Fixture] {
+        _ = liveRevision
+        return outputFixtures
+    }
     var grandMaster = 1.0
     var blackout = false
     /// Last rendered frames, for the DMX monitor.
@@ -65,7 +85,17 @@ final class ShowController {
         return (BuiltInLibrary.profiles + show.library).filter { seen.insert($0.id).inserted }
     }
 
-    var selectedFixtures: [Fixture] { show.fixtures.filter { selection.contains($0.id) } }
+    var selectedFixtures: [Fixture] {
+        let fixtures = show.fixtures
+        return selectionOrder.compactMap { id in fixtures.first { $0.id == id } }
+    }
+
+    private func syncSelectionOrder() {
+        var order = selectionOrder.filter { selection.contains($0) }
+        let added = selection.subtracting(order)
+        order += storage.fixtures.map(\.id).filter { added.contains($0) }
+        if order != selectionOrder { selectionOrder = order }
+    }
 
     // MARK: - Engine
 
@@ -88,16 +118,24 @@ final class ShowController {
             storage.target = Vec3(effectCenter.simd + offset)
             moved = true
         }
+        // Keep playback followers' stored pan/tilt current so cue fades start where the heads really are.
         for i in storage.fixtures.indices where storage.fixtures[i].followsTarget {
-            moved = aimStorage(i, at: storage.target) || moved
+            _ = aimStorage(i, at: storage.target)
         }
-        let rendered = DMXRenderer.render(storage.fixtures, grandMaster: grandMaster, blackout: blackout)
+        let previous = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
+        let composed = Composer.compose(base: storage.fixtures, programmer: programmerStorage, phasers: storage.phasers,
+                                        target: storage.target, time: Date().timeIntervalSince(startTime), previous: previous)
+        moved = composed != outputFixtures || moved
+        outputFixtures = composed
+        let rendered = DMXRenderer.render(composed, grandMaster: grandMaster, blackout: blackout)
 
         liveTicks &+= 1
         let uiFrame = liveTicks % max(Int(Self.frameRate / Self.uiRate), 1) == 0
+        let edited = structureRevision != lastStructureRevision
+        lastStructureRevision = structureRevision
         if fadeEnded {
             structureRevision &+= 1 // fades can change follow flags and effect settings shown in the bars
-        } else if moved && uiFrame {
+        } else if moved && (uiFrame || edited) {
             liveRevision &+= 1
             if let fade = activeFade { fadeProgress = fade.progress(elapsed: Date().timeIntervalSince(fadeStart)) }
         }
@@ -183,12 +221,134 @@ final class ShowController {
         return true
     }
 
+    /// One-shot aim of the selection at `target` (stored in the programmer, stops following).
     func aimSelected(at target: Vec3) {
-        var changed = false
-        for i in storage.fixtures.indices where selection.contains(storage.fixtures[i].id) {
-            changed = aimStorage(i, at: target) || changed
+        program { p, f in
+            var current = f
+            if let shown = self.programmedFixture(f.id) { current.state = shown.state }
+            guard let angles = Spatial.aim(current, at: target) else { return }
+            p.pan = angles.pan
+            p.tilt = angles.tilt
+            p.followsTarget = false
         }
-        if changed { structureRevision &+= 1 }
+    }
+
+    /// Makes the selection follow the spatial target (in the programmer).
+    func followSelected() {
+        program { p, f in
+            guard f.profile.isMovingHead else { return }
+            p.pan = nil
+            p.tilt = nil
+            p.followsTarget = true
+        }
+    }
+
+    // MARK: - Programmer
+
+    /// Edits the programmer for every selected fixture.
+    func program(_ change: (inout ProgrammerValues, Fixture) -> Void) {
+        for f in storage.fixtures where selection.contains(f.id) {
+            var values = programmerStorage[f.id]
+            change(&values, f)
+            programmerStorage[f.id] = values
+        }
+        structureRevision &+= 1
+    }
+
+    func clearProgrammer() {
+        programmerStorage.clear()
+        structureRevision &+= 1
+    }
+
+    /// Playback + programmer for one fixture, with live pan/tilt while it follows the target.
+    func programmedFixture(_ id: UUID) -> Fixture? {
+        _ = structureRevision
+        guard let base = storage.fixtures.first(where: { $0.id == id }) else { return nil }
+        var f = programmerStorage.applied(to: base)
+        if f.followsTarget, let live = outputFixtures.first(where: { $0.id == id }) {
+            f.state.pan = live.state.pan
+            f.state.tilt = live.state.tilt
+        }
+        return f
+    }
+
+    /// Merges programmer values into playback for `ids` (all if nil), clears them from the programmer
+    /// and returns the merged fixtures. Used when storing, so what you see is what gets recorded.
+    private func bakeProgrammer(_ ids: Set<UUID>?) -> [Fixture] {
+        for i in storage.fixtures.indices where ids?.contains(storage.fixtures[i].id) ?? true {
+            storage.fixtures[i] = programmerStorage.applied(to: storage.fixtures[i])
+        }
+        if let ids { programmerStorage.clear(ids) } else { programmerStorage.clear() }
+        structureRevision &+= 1
+        return storage.fixtures
+    }
+
+    // MARK: - Groups
+
+    func storeGroup() {
+        guard !selectionOrder.isEmpty else { return }
+        show.groups.append(FixtureGroup(name: "Grupo \(show.groups.count + 1)", fixtureIDs: selectionOrder))
+    }
+
+    func selectGroup(_ id: UUID, additive: Bool) {
+        guard let group = show.groups.first(where: { $0.id == id }) else { return }
+        let existing = Set(storage.fixtures.map(\.id))
+        let ids = group.fixtureIDs.filter(existing.contains)
+        if additive {
+            let order = selectionOrder + ids.filter { !selection.contains($0) }
+            selection.formUnion(ids)
+            selectionOrder = order
+        } else {
+            selection = Set(ids)
+            selectionOrder = ids
+        }
+    }
+
+    func updateGroup(_ id: UUID) {
+        guard let i = show.groups.firstIndex(where: { $0.id == id }), !selectionOrder.isEmpty else { return }
+        show.groups[i].fixtureIDs = selectionOrder
+    }
+
+    func renameGroup(_ id: UUID, to name: String) {
+        guard let i = show.groups.firstIndex(where: { $0.id == id }) else { return }
+        show.groups[i].name = name
+    }
+
+    func deleteGroup(_ id: UUID) {
+        show.groups.removeAll { $0.id == id }
+    }
+
+    // MARK: - Phasers
+
+    /// New phaser on the current selection (in selection order).
+    func addPhaser(_ attribute: PhaserAttribute) {
+        let ids = selectedFixtures.filter { !attribute.needsMovingHead || $0.profile.isMovingHead }.map(\.id)
+        guard !ids.isEmpty else { return }
+        show.phasers.append(Phaser(name: "\(attribute.rawValue) \(show.phasers.count + 1)", fixtureIDs: ids, attribute: attribute))
+    }
+
+    func updatePhaser(_ id: UUID, _ change: (inout Phaser) -> Void) {
+        guard let i = show.phasers.firstIndex(where: { $0.id == id }) else { return }
+        change(&show.phasers[i])
+    }
+
+    func phaserUseSelection(_ id: UUID) {
+        let ids = selectedFixtures.map(\.id)
+        guard !ids.isEmpty else { return }
+        updatePhaser(id) { $0.fixtureIDs = ids }
+    }
+
+    func deletePhaser(_ id: UUID) {
+        show.phasers.removeAll { $0.id == id }
+    }
+
+    func stopAllPhasers() {
+        for i in show.phasers.indices { show.phasers[i].running = false }
+    }
+
+    private var runningPhaserIDs: [UUID]? {
+        let running = storage.phasers.filter(\.running).map(\.id)
+        return running.isEmpty ? nil : running
     }
 
     /// Moves the target (and the effect center) to a new point; followers update on the next tick.
@@ -218,7 +378,7 @@ final class ShowController {
     /// Records every fixture plus the spatial target as a new cue after the current one.
     func recordCue() {
         let cue = Cue.record(name: "Cue \(cueList.count + 1)", fadeTime: defaultFadeTime,
-                             fixtures: show.fixtures, spatial: currentSpatial)
+                             fixtures: bakeProgrammer(nil), spatial: currentSpatial, phasers: runningPhaserIDs)
         let insertAt = currentCueID.flatMap { id in show.cues.firstIndex { $0.id == id } }.map { $0 + 1 } ?? show.cues.count
         show.cues.insert(cue, at: insertAt)
         currentCueID = cue.id
@@ -228,7 +388,7 @@ final class ShowController {
     func recordPreset() {
         guard !selection.isEmpty else { return }
         let cue = Cue.record(name: "Preset \(presets.count + 1)", fadeTime: defaultFadeTime,
-                             fixtures: show.fixtures, only: selection, spatial: nil)
+                             fixtures: bakeProgrammer(selection), only: selection, spatial: nil)
         show.cues.append(cue)
     }
 
@@ -236,9 +396,10 @@ final class ShowController {
     func updateCue(_ id: UUID) {
         guard let i = show.cues.firstIndex(where: { $0.id == id }) else { return }
         let old = show.cues[i]
-        var cue = Cue.record(name: old.name, fadeTime: old.fadeTime, fixtures: show.fixtures,
-                             only: old.isPreset ? Set(old.entries.map(\.fixtureID)) : nil,
-                             spatial: old.isPreset ? nil : currentSpatial)
+        let scope = old.isPreset ? Set(old.entries.map(\.fixtureID)) : nil
+        var cue = Cue.record(name: old.name, fadeTime: old.fadeTime, fixtures: bakeProgrammer(scope),
+                             only: scope, spatial: old.isPreset ? nil : currentSpatial,
+                             phasers: old.isPreset ? nil : runningPhaserIDs)
         cue.id = old.id
         show.cues[i] = cue
     }
@@ -246,7 +407,10 @@ final class ShowController {
     func fire(_ id: UUID, fadeOverride: Double? = nil) {
         guard var cue = show.cues.first(where: { $0.id == id }) else { return }
         if let fadeOverride { cue.fadeTime = fadeOverride }
-        activeFade = CueFade(cue: cue, fixtures: show.fixtures, spatial: currentSpatial)
+        activeFade = CueFade(cue: cue, fixtures: storage.fixtures, spatial: currentSpatial)
+        if let running = cue.phasers.map(Set.init) {
+            for i in storage.phasers.indices { storage.phasers[i].running = running.contains(storage.phasers[i].id) }
+        }
         fadeStart = Date()
         fadeProgress = 0
         structureRevision &+= 1
@@ -280,6 +444,12 @@ final class ShowController {
         guard let i = show.cues.firstIndex(where: { $0.id == id }) else { return }
         show.cues[i].name = name
         show.cues[i].fadeTime = max(0, fadeTime)
+    }
+
+    /// Makes the cue stop every phaser when fired (otherwise phasers track from the previous cue).
+    func setCueStopsPhasers(_ id: UUID) {
+        guard let i = show.cues.firstIndex(where: { $0.id == id }) else { return }
+        show.cues[i].phasers = []
     }
 
     func deleteCue(_ id: UUID) {
@@ -331,6 +501,8 @@ final class ShowController {
 
     func newShow() {
         show = Show()
+        programmerStorage.clear()
+        outputFixtures = []
         currentCueID = nil
         activeFade = nil
         selection = []
@@ -369,7 +541,21 @@ final class ShowController {
         show.effect = .figureEight
         show.effectRadius = 3
         effectCenter = show.target
+
+        let ids = { (profile: FixtureProfile) in self.show.fixtures.filter { $0.profile.id == profile.id }.map(\.id) }
+        show.groups = [
+            FixtureGroup(name: "Wash", fixtureIDs: ids(wash)),
+            FixtureGroup(name: "Spots", fixtureIDs: ids(spot)),
+            FixtureGroup(name: "PAR piso", fixtureIDs: ids(par)),
+            FixtureGroup(name: "Cabezas", fixtureIDs: ids(wash) + ids(spot)),
+        ]
+        show.phasers = [
+            Phaser(name: "Ola PAR", fixtureIDs: ids(par), attribute: .dimmer, speed: 0.6, running: false),
+            Phaser(name: "Arcoíris Wash", fixtureIDs: ids(wash), attribute: .hue, running: false),
+            Phaser(name: "Abanico tilt", fixtureIDs: ids(wash), attribute: .tilt, size: 20, wings: 2, running: false),
+        ]
         recordCue()
+        show.cues[0].phasers = []
 
         // Cue 2: cold circle, PARs dimmed.
         for i in show.fixtures.indices {
@@ -381,6 +567,7 @@ final class ShowController {
             }
         }
         applySpatial(SpatialSnapshot(center: Vec3(0, 0, 1), effect: .circle, radius: 2, speed: 0.15))
+        show.phasers[0].running = true
         recordCue()
 
         // Cue 3: only spots on a fixed point center stage.
@@ -390,6 +577,7 @@ final class ShowController {
         applySpatial(SpatialSnapshot(center: Vec3(0, 1.5, 0.5), effect: .none, radius: 2, speed: 0.15))
         recordCue()
         show.cues[2].fadeTime = 4
+        show.cues[2].phasers = []
         fire(show.cues[0].id, fadeOverride: 0)
         selection = []
     }
@@ -400,6 +588,8 @@ final class ShowController {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: url))
+            programmerStorage.clear()
+            outputFixtures = []
             currentCueID = nil
             activeFade = nil
             fileURL = url

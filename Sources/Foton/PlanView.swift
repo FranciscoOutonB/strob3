@@ -37,7 +37,7 @@ struct PlanView: View {
                     .padding(10)
                 }
                 .overlay(alignment: .bottomLeading) {
-                    Text(tool == .aim ? "Arrastra para mover el objetivo; las seleccionadas lo siguen." :
+                    Text(tool == .aim ? "Arrastra para mover el objetivo; las seleccionadas pasan a seguirlo." :
                             "Arrastra luminarias para moverlas. ⇧ para añadir a la selección.")
                         .font(.caption).foregroundStyle(.secondary).padding(8)
                 }
@@ -63,8 +63,9 @@ struct PlanView: View {
         ctx.stroke(Path(stage), with: .color(.secondary.opacity(0.6)), lineWidth: 1.5)
         ctx.draw(Text("PÚBLICO").font(.caption2).foregroundStyle(.secondary), at: CGPoint(x: stage.midX, y: stage.maxY + 12))
 
+        let live = controller.liveFixtures
         // Beams: line to the floor hit and a footprint circle
-        for f in show.fixtures {
+        for f in live {
             let color = beamColor(f)
             guard let hit = Spatial.floorHit(of: f) else { continue }
             let from = map.point(f.position.x, f.position.z), to = map.point(hit.x, hit.z)
@@ -94,7 +95,7 @@ struct PlanView: View {
         ctx.stroke(Path(ellipseIn: CGRect(x: t.x - 6, y: t.y - 6, width: 12, height: 12)), with: .color(.orange), lineWidth: 1.5)
 
         // Fixtures
-        for f in show.fixtures {
+        for f in live {
             let p = map.point(f.position.x, f.position.z)
             let selected = controller.selection.contains(f.id)
             let r: CGFloat = f.profile.isMovingHead ? 9 : 7
@@ -126,7 +127,7 @@ struct PlanView: View {
                     target.x = world.x
                     target.z = world.y
                     controller.setTarget(target)
-                    controller.aimSelected(at: controller.show.effect == .none ? target : controller.show.target)
+                    if value.translation == .zero { controller.followSelected() }
                 case .move:
                     if drag == nil { beginMove(at: value.startLocation, map) }
                     guard let drag else { return }

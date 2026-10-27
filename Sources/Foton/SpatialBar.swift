@@ -14,7 +14,7 @@ struct SpatialBar: View {
             axis("Y", \.y)
             axis("Z", \.z)
             Button("Apuntar selección") { controller.aimSelected(at: controller.show.target) }
-            Button("Seguir") { controller.updateSelected { $0.followsTarget = true } }
+            Button("Seguir") { controller.followSelected() }
                 .help("Las luminarias seleccionadas siguen el objetivo continuamente")
             Spacer()
         }

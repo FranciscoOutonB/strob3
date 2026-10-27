@@ -8,6 +8,10 @@ struct PatchSidebar: View {
     var body: some View {
         @Bindable var controller = controller
         let conflicts = controller.show.addressConflicts()
+        let programmer = controller.programmer
+        VStack(spacing: 0) {
+        GroupPool()
+        Divider()
         List(selection: $controller.selection) {
             Section("Patch") {
                 ForEach(controller.show.fixtures) { f in
@@ -20,6 +24,13 @@ struct PatchSidebar: View {
                                 .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                         Spacer()
+                        if programmer.entries[f.id] != nil {
+                            Circle().fill(.orange).frame(width: 6, height: 6).help("Tiene valores en el programmer")
+                        }
+                        if let n = controller.selectionOrder.firstIndex(of: f.id), controller.selectionOrder.count > 1 {
+                            Text("\(n + 1)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                                .help("Orden de selección")
+                        }
                         Text("\(f.universe).\(f.address)")
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(conflicts.contains(f.id) ? .red : .secondary)
@@ -37,6 +48,7 @@ struct PatchSidebar: View {
             Button("Eliminar", role: .destructive) { controller.deleteSelected() }
         }
         .onDeleteCommand { controller.deleteSelected() }
+        }
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Button { showAdd = true } label: { Label("Añadir", systemImage: "plus") }
@@ -138,6 +150,64 @@ struct AddFixtureSheet: View {
                 }
                 .disabled(profile == nil)
             }
+        }
+    }
+}
+
+/// Stored groups as a button pool. Click selects in stored order, ⇧-click adds.
+struct GroupPool: View {
+    @Environment(ShowController.self) private var controller
+    @State private var renaming: FixtureGroup?
+    @State private var newName = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Grupos").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { controller.storeGroup() } label: { Image(systemName: "plus") }
+                    .buttonStyle(.borderless)
+                    .disabled(controller.selection.isEmpty)
+                    .help("Guardar la selección como grupo, en el orden en que la elegiste (⌥⌘G)")
+            }
+            if controller.show.groups.isEmpty {
+                Text("Selecciona luminarias y pulsa + para guardar un grupo.")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 4)], spacing: 4) {
+                ForEach(controller.show.groups) { group in
+                    let selected = !group.fixtureIDs.isEmpty && Set(group.fixtureIDs) == controller.selection
+                    Button {
+                        controller.selectGroup(group.id, additive: NSEvent.modifierFlags.contains(.shift))
+                    } label: {
+                        VStack(spacing: 1) {
+                            Text(group.name).lineLimit(1)
+                            Text("\(group.fixtureIDs.count)").font(.caption2).foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .tint(selected ? .accentColor : nil)
+                    .contextMenu {
+                        Button("Renombrar…") {
+                            newName = group.name
+                            renaming = group
+                        }
+                        Button("Actualizar con la selección") { controller.updateGroup(group.id) }
+                            .disabled(controller.selection.isEmpty)
+                        Divider()
+                        Button("Eliminar", role: .destructive) { controller.deleteGroup(group.id) }
+                    }
+                }
+            }
+        }
+        .padding(8)
+        .alert("Renombrar grupo", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Nombre", text: $newName)
+            Button("Guardar") {
+                if let renaming { controller.renameGroup(renaming.id, to: newName) }
+            }
+            Button("Cancelar", role: .cancel) {}
         }
     }
 }

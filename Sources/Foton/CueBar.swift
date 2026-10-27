@@ -17,6 +17,14 @@ struct CueBar: View {
                 .help("Siguiente cue (⌘G)")
                 Button(action: controller.back) { Image(systemName: "backward.fill") }
                     .help("Cue anterior (⇧⌘G)")
+                let programmed = controller.programmer.fixtureCount
+                Button(action: controller.clearProgrammer) {
+                    Text(programmed > 0 ? "Clear (\(programmed))" : "Clear").frame(minWidth: 64)
+                }
+                .tint(programmed > 0 ? .orange : nil)
+                .buttonStyle(.borderedProminent)
+                .disabled(programmed == 0)
+                .help("Suelta los valores del programmer y vuelve lo que reproducen las cues (⌘K)")
                 Divider().frame(height: 22)
                 chips(controller.cueList, empty: "Sin cues: ajusta el estado y pulsa Grabar cue")
                 Button { controller.recordCue() } label: { Label("Grabar cue", systemImage: "record.circle") }
@@ -81,7 +89,8 @@ private struct CueChip: View {
                     if !cue.isPreset { Text("\(number)").font(.caption.bold()).foregroundStyle(.secondary) }
                     Text(cue.name).lineLimit(1)
                 }
-                Text(cue.isPreset ? "\(cue.entries.count) \(cue.entries.count == 1 ? "luminaria" : "luminarias") · \(formatted(cue.fadeTime))" : formatted(cue.fadeTime))
+                Text(cue.isPreset ? "\(cue.entries.count) \(cue.entries.count == 1 ? "luminaria" : "luminarias") · \(formatted(cue.fadeTime))"
+                     : formatted(cue.fadeTime) + phaserNote)
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .frame(minWidth: 70, alignment: .leading)
@@ -99,6 +108,7 @@ private struct CueChip: View {
             Button("Actualizar con el estado actual") { controller.updateCue(cue.id) }
             if isFading { Button("Terminar fade") { controller.finishFade() } }
             if !cue.isPreset {
+                Button("Detener phasers en esta cue") { controller.setCueStopsPhasers(cue.id) }
                 Divider()
                 Button("Mover a la izquierda") { controller.moveCue(cue.id, by: -1) }
                 Button("Mover a la derecha") { controller.moveCue(cue.id, by: 1) }
@@ -107,6 +117,11 @@ private struct CueChip: View {
             Button("Eliminar", role: .destructive) { controller.deleteCue(cue.id) }
         }
         .popover(isPresented: $editing) { CueEditor(cue: cue) }
+    }
+
+    private var phaserNote: String {
+        guard let phasers = cue.phasers else { return "" }
+        return phasers.isEmpty ? " · sin fx" : " · \(phasers.count) fx"
     }
 
     private func formatted(_ seconds: Double) -> String {

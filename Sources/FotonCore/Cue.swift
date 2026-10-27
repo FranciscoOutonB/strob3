@@ -44,23 +44,26 @@ public struct Cue: Codable, Hashable, Identifiable, Sendable {
     public var fadeTime: Double
     public var entries: [CueEntry]
     public var spatial: SpatialSnapshot?
+    /// Phasers running when the cue was recorded (full cues only). Firing the cue runs exactly these.
+    public var phasers: [UUID]?
 
-    public init(name: String, fadeTime: Double = 2, entries: [CueEntry], spatial: SpatialSnapshot? = nil) {
+    public init(name: String, fadeTime: Double = 2, entries: [CueEntry], spatial: SpatialSnapshot? = nil, phasers: [UUID]? = nil) {
         self.name = name
         self.fadeTime = fadeTime
         self.entries = entries
         self.spatial = spatial
+        self.phasers = phasers
     }
 
     public var isPreset: Bool { spatial == nil }
 
     /// Snapshot of `fixtures` (all of them, or only `only` if given).
     public static func record(name: String, fadeTime: Double, fixtures: [Fixture], only: Set<UUID>? = nil,
-                              spatial: SpatialSnapshot?) -> Cue {
+                              spatial: SpatialSnapshot?, phasers: [UUID]? = nil) -> Cue {
         let entries = fixtures
             .filter { only?.contains($0.id) ?? true }
             .map { CueEntry(fixtureID: $0.id, state: $0.state, followsTarget: $0.followsTarget) }
-        return Cue(name: name, fadeTime: fadeTime, entries: entries, spatial: spatial)
+        return Cue(name: name, fadeTime: fadeTime, entries: entries, spatial: spatial, phasers: phasers)
     }
 }
 

@@ -1,6 +1,10 @@
 import FotonCore
 import SwiftUI
 
+enum BottomPanel {
+    case faders, phasers, hidden
+}
+
 enum StageMode: String, CaseIterable {
     case plan = "Planta"
     case scene = "3D"
@@ -10,7 +14,7 @@ enum StageMode: String, CaseIterable {
 struct ContentView: View {
     @Environment(ShowController.self) private var controller
     @State private var mode: StageMode = .plan
-    @State private var showInspector = true
+    @State private var bottom: BottomPanel = .faders
     @State private var showOutput = false
 
     var body: some View {
@@ -24,15 +28,21 @@ struct ContentView: View {
                 case .scene: Stage3DView(controller: controller)
                 case .monitor: DMXMonitorView()
                 }
+                switch bottom {
+                case .faders:
+                    Divider()
+                    InspectorView()
+                case .phasers:
+                    Divider()
+                    PhaserPanel()
+                case .hidden:
+                    EmptyView()
+                }
                 Divider()
                 CueBar()
                 Divider()
                 SpatialBar()
             }
-        }
-        .inspector(isPresented: $showInspector) {
-            InspectorView()
-                .inspectorColumnWidth(min: 280, ideal: 320, max: 420)
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -44,7 +54,14 @@ struct ContentView: View {
             }
             ToolbarItemGroup {
                 OutputStatus(showSettings: $showOutput)
-                Button { showInspector.toggle() } label: { Label("Inspector", systemImage: "sidebar.right") }
+                Picker("Panel", selection: $bottom) {
+                    Label("Faders", systemImage: "slider.vertical.3").tag(BottomPanel.faders)
+                    Label("Phasers", systemImage: "waveform.path").tag(BottomPanel.phasers)
+                    Label("Ocultar", systemImage: "rectangle.bottomhalf.inset.filled").tag(BottomPanel.hidden)
+                }
+                .pickerStyle(.segmented)
+                .labelStyle(.iconOnly)
+                .help("Panel inferior: faders, phasers u oculto")
             }
         }
         .sheet(isPresented: $showOutput) { OutputSettingsView() }

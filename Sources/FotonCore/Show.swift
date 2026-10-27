@@ -13,11 +13,13 @@ public struct Show: Codable, Sendable {
     public var stageWidth = 12.0
     public var stageDepth = 8.0
     public var cues: [Cue] = []
+    public var groups: [FixtureGroup] = []
+    public var phasers: [Phaser] = []
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case fixtures, library, output, target, effect, effectRadius, effectSpeed, stageWidth, stageDepth, cues
+        case fixtures, library, output, target, effect, effectRadius, effectSpeed, stageWidth, stageDepth, cues, groups, phasers
     }
 
     /// Missing keys fall back to defaults so older show files keep opening.
@@ -34,6 +36,8 @@ public struct Show: Codable, Sendable {
         stageWidth = try c.decodeIfPresent(Double.self, forKey: .stageWidth) ?? d.stageWidth
         stageDepth = try c.decodeIfPresent(Double.self, forKey: .stageDepth) ?? d.stageDepth
         cues = try c.decodeIfPresent([Cue].self, forKey: .cues) ?? d.cues
+        groups = try c.decodeIfPresent([FixtureGroup].self, forKey: .groups) ?? d.groups
+        phasers = try c.decodeIfPresent([Phaser].self, forKey: .phasers) ?? d.phasers
     }
 
     /// First address in `universe` with `footprint` free consecutive channels.

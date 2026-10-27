@@ -141,7 +141,8 @@ struct Stage3DView: NSViewRepresentable {
         func sync() {
             let show = controller.show
             let master = controller.blackout ? 0 : controller.grandMaster
-            let ids = Set(show.fixtures.map(\.id))
+            let fixtures = controller.outputFixtures
+            let ids = Set(fixtures.map(\.id))
             for (id, n) in nodes where !ids.contains(id) {
                 n.root.removeFromParentNode()
                 nodes[id] = nil
@@ -150,7 +151,7 @@ struct Stage3DView: NSViewRepresentable {
             SCNTransaction.disableActions = true
             target.position = SCNVector3(show.target.x, show.target.y, show.target.z)
 
-            for f in show.fixtures {
+            for f in fixtures {
                 let n = nodes[f.id] ?? makeNodes(for: f)
                 nodes[f.id] = n
                 n.root.simdPosition = SIMD3<Float>(f.position.simd)

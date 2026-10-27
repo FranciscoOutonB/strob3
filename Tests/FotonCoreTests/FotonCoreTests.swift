@@ -183,3 +183,96 @@ import simd
         #expect(show.stageWidth == 20 && show.cues.isEmpty)
     }
 }
+
+@Suite struct ProgrammerTests {
+    @Test func programmerOverridesOnlyTouchedValues() {
+        var base = Fixture(name: "W", profile: BuiltInLibrary.movingWash)
+        base.state[.intensity] = 0.4
+        base.state[.red] = 1
+        var programmer = Programmer()
+        programmer[base.id].values[.intensity] = 1
+        let out = programmer.applied(to: base)
+        #expect(out.state[.intensity] == 1)
+        #expect(out.state[.red] == 1)
+        programmer.clear()
+        #expect(programmer.isEmpty && programmer.applied(to: base).state[.intensity] == 0.4)
+    }
+
+    @Test func emptyEntriesAreDropped() {
+        var programmer = Programmer()
+        let id = UUID()
+        programmer[id].pan = 10
+        programmer[id].pan = nil
+        #expect(programmer.isEmpty)
+    }
+
+    @Test func programmerFollowOverridesPlayback() {
+        var base = Fixture(name: "S", profile: BuiltInLibrary.movingSpot, position: Vec3(0, 5, 0))
+        base.followsTarget = false
+        var programmer = Programmer()
+        programmer[base.id].followsTarget = true
+        let out = Composer.compose(base: [base], programmer: programmer, phasers: [], target: Vec3(3, 0, 0), time: 0)[0]
+        let dir = Spatial.beamDirection(of: out)
+        #expect(simd_distance(dir, simd_normalize(SIMD3(3, -5, 0))) < 1e-9)
+    }
+}
+
+@Suite struct PhaserTests {
+    @Test func spreadDistributesPhase() {
+        let p = Phaser(name: "P", fixtureIDs: [], attribute: .dimmer, spread: 360)
+        #expect(p.phaseOffset(index: 0, count: 4) == 0)
+        #expect(p.phaseOffset(index: 2, count: 4) == 0.5)
+        var together = p
+        together.spread = 0
+        #expect(together.phaseOffset(index: 3, count: 4) == 0)
+    }
+
+    @Test func wingsMirror() {
+        let p = Phaser(name: "P", fixtureIDs: [], attribute: .dimmer, spread: 360, wings: 2)
+        // 4 fixtures, 2 wings: 0 1 | 1 0
+        #expect(p.phaseOffset(index: 0, count: 4) == p.phaseOffset(index: 3, count: 4))
+        #expect(p.phaseOffset(index: 1, count: 4) == p.phaseOffset(index: 2, count: 4))
+    }
+
+    @Test func waveForms() {
+        #expect(PhaserForm.sine.value(0) == 0)
+        #expect(abs(PhaserForm.sine.value(0.5) - 1) < 1e-12)
+        #expect(PhaserForm.triangle.value(0.25) == 0.5)
+        #expect(PhaserForm.square.value(0.75) == 0)
+        #expect(PhaserForm.rampDown.value(1.25) == 0.75)
+    }
+
+    @Test func dimmerPhaserScalesCurrentLevel() {
+        var f = Fixture(name: "D", profile: BuiltInLibrary.dimmer)
+        f.state[.intensity] = 0.8
+        let p = Phaser(name: "P", fixtureIDs: [f.id], attribute: .dimmer, form: .square, speed: 1, size: 1)
+        let on = Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0]
+        let off = Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.75)[0]
+        #expect(on.state[.intensity] == 0.8)
+        #expect(off.state[.intensity] == 0)
+    }
+
+    @Test func hueIsSaturated() {
+        let (r, g, b) = Composer.hueToRGB(0)
+        #expect(r == 1 && g == 0 && b == 0)
+        let (r2, g2, b2) = Composer.hueToRGB(1.0 / 3)
+        #expect(abs(r2) < 1e-9 && abs(g2 - 1) < 1e-9 && abs(b2) < 1e-9)
+    }
+
+    @Test func targetCircleSpreadsAimPoints() {
+        let heads = (0..<2).map { Fixture(name: "S\($0)", profile: BuiltInLibrary.movingSpot, position: Vec3(Double($0), 6, 0)) }
+        let p = Phaser(name: "C", fixtureIDs: heads.map(\.id), attribute: .targetCircle, speed: 0, size: 2, spread: 360)
+        let out = Composer.compose(base: heads, programmer: Programmer(), phasers: [p], target: Vec3(0, 0, 0), time: 0)
+        // Fixture 0 aims at (2,0,0), fixture 1 at (-2,0,0)
+        #expect(abs(Spatial.floorHit(of: out[0])!.x - 2) < 1e-6)
+        #expect(abs(Spatial.floorHit(of: out[1])!.x + 2) < 1e-6)
+    }
+
+    @Test func oldCuesDecodeWithoutPhasers() throws {
+        let cue = Cue(name: "C", entries: [])
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cue)) as! [String: Any]
+        json["phasers"] = nil
+        let back = try JSONDecoder().decode(Cue.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(back.phasers == nil)
+    }
+}

@@ -32,6 +32,7 @@ struct FotonApp: App {
                 Button("GO") { controller.go() }.keyboardShortcut("g")
                 Button("Atrás") { controller.back() }.keyboardShortcut("g", modifiers: [.command, .shift])
                 Button("Terminar fade") { controller.finishFade() }.keyboardShortcut(".", modifiers: [.command])
+                Button("Clear programmer") { controller.clearProgrammer() }.keyboardShortcut("k")
                 Divider()
                 Button("Grabar cue") { controller.recordCue() }.keyboardShortcut("r")
                 Button("Grabar preset de la selección") { controller.recordPreset() }
@@ -43,6 +44,8 @@ struct FotonApp: App {
                 Button("Duplicar") { controller.duplicateSelected() }.keyboardShortcut("d")
                 Button("Seleccionar todo") { controller.selection = Set(controller.show.fixtures.map(\.id)) }
                     .keyboardShortcut("a", modifiers: [.command, .shift])
+                Button("Guardar grupo con la selección") { controller.storeGroup() }
+                    .keyboardShortcut("g", modifiers: [.command, .option])
                 Button("Apuntar al objetivo") { controller.aimSelected(at: controller.show.target) }
                     .keyboardShortcut("t")
                 Divider()
