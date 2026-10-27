@@ -52,9 +52,10 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
     public var position: Vec3
     /// Mounting rotation in degrees (pitch X, yaw Y, roll Z). Zero = hanging from a truss, beam pointing down at tilt 0.
     public var rotation: Vec3
-    /// When true the fixture continuously aims at the show's spatial target.
-    public var followsTarget = false
+    /// Default look when nothing is playing.
     public var state = FixtureState()
+    /// Marker this head aims at by default (overridden by cues and the programmer).
+    public var follow: Follow = .none
     /// Reverse the pan/tilt DMX direction (fixture mounted or addressed the other way).
     /// The spatial model stays the same; only the DMX output is flipped.
     public var invertPan = false
@@ -72,7 +73,8 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, profile, modeIndex, universe, address, position, rotation, followsTarget, state, invertPan, invertTilt
+        case id, name, profile, modeIndex, universe, address, position, rotation, state, follow, invertPan, invertTilt
+        case followsTarget // legacy Bool, before markers existed
     }
 
     /// Newer fields are optional so older show files keep opening.
@@ -86,11 +88,33 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
         address = try c.decode(Int.self, forKey: .address)
         position = try c.decode(Vec3.self, forKey: .position)
         rotation = try c.decode(Vec3.self, forKey: .rotation)
-        followsTarget = try c.decodeIfPresent(Bool.self, forKey: .followsTarget) ?? false
+        if let follow = try c.decodeIfPresent(Follow.self, forKey: .follow) {
+            self.follow = follow
+        } else if try c.decodeIfPresent(Bool.self, forKey: .followsTarget) == true {
+            follow = .marker(Marker.mainID)
+        }
         state = try c.decodeIfPresent(FixtureState.self, forKey: .state) ?? FixtureState()
         invertPan = try c.decodeIfPresent(Bool.self, forKey: .invertPan) ?? false
         invertTilt = try c.decodeIfPresent(Bool.self, forKey: .invertTilt) ?? false
     }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(profile, forKey: .profile)
+        try c.encode(modeIndex, forKey: .modeIndex)
+        try c.encode(universe, forKey: .universe)
+        try c.encode(address, forKey: .address)
+        try c.encode(position, forKey: .position)
+        try c.encode(rotation, forKey: .rotation)
+        try c.encode(state, forKey: .state)
+        try c.encode(follow, forKey: .follow)
+        try c.encode(invertPan, forKey: .invertPan)
+        try c.encode(invertTilt, forKey: .invertTilt)
+    }
+
+    public var followsTarget: Bool { follow != .none }
 
     /// Angles the head really takes once pan/tilt invert is applied. Faders and phasers move the
     /// stored values; the DMX output, the visualizer and aiming all work in physical angles.

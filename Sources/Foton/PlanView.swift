@@ -37,7 +37,7 @@ struct PlanView: View {
                     .padding(10)
                 }
                 .overlay(alignment: .bottomLeading) {
-                    Text(tool == .aim ? "Arrastra para mover el objetivo; las seleccionadas pasan a seguirlo." :
+                    Text(tool == .aim ? "Arrastra un marcador para moverlo; las luminarias seleccionadas pasan a seguirlo." :
                             "Arrastra luminarias para moverlas. ⇧ para añadir a la selección.")
                         .font(.caption).foregroundStyle(.secondary).padding(8)
                 }
@@ -77,22 +77,31 @@ struct PlanView: View {
             ctx.fill(Path(ellipseIn: spot), with: .color(color.opacity(0.25 * max(f.state[.intensity], 0.15))))
         }
 
-        // Effect path and target
-        if show.effect != .none {
-            var path = Path()
-            for i in 0...120 {
-                let o = show.effect.offset(time: Double(i) / 120, radius: show.effectRadius, speed: 1)
-                let p = map.point(controller.effectCenter.x + o.x, controller.effectCenter.z + o.z)
-                i == 0 ? path.move(to: p) : path.addLine(to: p)
+        // Markers: movement path, crosshair and name
+        let positions = controller.liveMarkerPositions
+        for marker in show.markers {
+            let color = Color(hue: marker.hue, saturation: 0.9, brightness: 1)
+            let active = marker.id == controller.activeMarkerID
+            let spatial = marker.spatial
+            if spatial.effect != .none {
+                var path = Path()
+                for i in 0...120 {
+                    let o = spatial.effect.offset(time: Double(i) / 120, radius: spatial.radius, speed: 1)
+                    let p = map.point(spatial.center.x + o.x, spatial.center.z + o.z)
+                    i == 0 ? path.move(to: p) : path.addLine(to: p)
+                }
+                ctx.stroke(path, with: .color(color.opacity(active ? 0.6 : 0.3)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
             }
-            ctx.stroke(path, with: .color(.orange.opacity(0.5)), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+            let position = positions[marker.id] ?? spatial.center
+            let t = map.point(position.x, position.z)
+            let size: CGFloat = active ? 11 : 8
+            var cross = Path()
+            cross.move(to: CGPoint(x: t.x - size, y: t.y)); cross.addLine(to: CGPoint(x: t.x + size, y: t.y))
+            cross.move(to: CGPoint(x: t.x, y: t.y - size)); cross.addLine(to: CGPoint(x: t.x, y: t.y + size))
+            ctx.stroke(cross, with: .color(color), lineWidth: active ? 2.5 : 1.5)
+            ctx.stroke(Path(ellipseIn: CGRect(x: t.x - 6, y: t.y - 6, width: 12, height: 12)), with: .color(color), lineWidth: 1.5)
+            ctx.draw(Text(marker.name).font(.caption2.bold()).foregroundStyle(color), at: CGPoint(x: t.x, y: t.y - size - 8))
         }
-        let t = map.point(show.target.x, show.target.z)
-        var cross = Path()
-        cross.move(to: CGPoint(x: t.x - 10, y: t.y)); cross.addLine(to: CGPoint(x: t.x + 10, y: t.y))
-        cross.move(to: CGPoint(x: t.x, y: t.y - 10)); cross.addLine(to: CGPoint(x: t.x, y: t.y + 10))
-        ctx.stroke(cross, with: .color(.orange), lineWidth: 2)
-        ctx.stroke(Path(ellipseIn: CGRect(x: t.x - 6, y: t.y - 6, width: 12, height: 12)), with: .color(.orange), lineWidth: 1.5)
 
         // Fixtures, with their selection order (what phasers use for spread)
         let order = Dictionary(uniqueKeysWithValues: controller.selectionOrder.enumerated().map { ($1, $0 + 1) })
@@ -128,11 +137,22 @@ struct PlanView: View {
                 let world = map.world(value.location)
                 switch tool {
                 case .aim:
-                    var target = controller.show.target
-                    target.x = world.x
-                    target.z = world.y
-                    controller.setTarget(target)
-                    if value.translation == .zero { controller.followSelected() }
+                    if value.translation == .zero {
+                        // Grab the marker under the pointer, otherwise move the active one.
+                        let positions = controller.markerPositions
+                        if let near = controller.show.markers.first(where: { m in
+                            let p = positions[m.id] ?? m.spatial.center
+                            let s = map.point(p.x, p.z)
+                            return hypot(s.x - value.location.x, s.y - value.location.y) < 14
+                        }) {
+                            controller.activeMarkerID = near.id
+                        }
+                        if !controller.selection.isEmpty { controller.followSelected() }
+                    }
+                    guard var center = controller.activeMarker?.spatial.center else { return }
+                    center.x = world.x
+                    center.z = world.y
+                    controller.setMarkerCenter(controller.activeMarkerID, center)
                 case .move:
                     if drag == nil { beginMove(at: value.startLocation, map) }
                     guard let drag else { return }

@@ -1,73 +1,86 @@
 import FotonCore
 import SwiftUI
 
-/// Cue list with GO/Back plus preset buttons, shown above the spatial bar.
+/// Selected cue list: GO/Back/Off, Clear, the cues with their timing, and Store.
 struct CueBar: View {
     @Environment(ShowController.self) private var controller
 
     var body: some View {
         @Bindable var controller = controller
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Button(action: controller.go) {
-                    Text("GO").font(.headline).frame(width: 54)
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .help("Siguiente cue (⌘G)")
-                Button(action: controller.back) { Image(systemName: "backward.fill") }
-                    .help("Cue anterior (⇧⌘G)")
-                let programmed = controller.programmer.fixtureCount
-                Button(action: controller.clearProgrammer) {
-                    Text(programmed > 0 ? "Clear (\(programmed))" : "Clear").frame(minWidth: 64)
-                }
-                .tint(programmed > 0 ? .orange : nil)
-                .buttonStyle(.borderedProminent)
-                .disabled(programmed == 0)
-                .help("Suelta los valores del programmer y vuelve lo que reproducen las cues (⌘K)")
-                Divider().frame(height: 22)
-                chips(controller.cueList, empty: "Sin cues: ajusta el estado y pulsa Grabar cue")
-                Button { controller.recordCue() } label: { Label("Grabar cue", systemImage: "record.circle") }
-                    .help("Graba todas las luminarias y el objetivo espacial (⌘R)")
+        let lists = controller.show.cueLists
+        let list = controller.selectedList
+        HStack(spacing: 8) {
+            Button { controller.go() } label: {
+                Text("GO").font(.headline).frame(width: 54)
             }
-            HStack(spacing: 8) {
-                Text("Presets").foregroundStyle(.secondary).frame(width: 54 + 16 + 30, alignment: .leading)
-                Divider().frame(height: 22)
-                chips(controller.presets, empty: "Selecciona luminarias y pulsa Grabar preset")
-                Button { controller.recordPreset() } label: { Label("Grabar preset", systemImage: "square.and.arrow.down") }
-                    .disabled(controller.selection.isEmpty)
-                    .help("Graba solo las luminarias seleccionadas (⇧⌘R)")
-                HStack(spacing: 4) {
-                    Text("Fade").foregroundStyle(.secondary)
-                    TextField("Fade", value: $controller.defaultFadeTime, format: .number.precision(.fractionLength(0...1)))
-                        .textFieldStyle(.roundedBorder)
-                        .frame(width: 44)
-                    Text("s").foregroundStyle(.secondary)
-                }
-                .help("Tiempo de fade para cues nuevas")
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .help("Siguiente cue de la lista seleccionada (⌘G)")
+            Button { controller.back() } label: { Image(systemName: "backward.fill") }
+                .help("Cue anterior (⇧⌘G)")
+            Button("Off") { controller.off() }
+                .help("Suelta la lista seleccionada")
+            let programmed = controller.programmer.fixtureCount
+            Button { controller.clearProgrammer() } label: {
+                Text(programmed > 0 ? "Clear (\(programmed))" : "Clear").frame(minWidth: 64)
             }
+            .tint(programmed > 0 ? .orange : nil)
+            .buttonStyle(.borderedProminent)
+            .disabled(programmed == 0)
+            .help("Suelta los valores del programmer y vuelve lo que reproducen las cues (⌘K)")
+            Divider().frame(height: 22)
+            Picker("Lista", selection: Binding(get: { list?.id }, set: { controller.selectedListID = $0 })) {
+                ForEach(Array(lists.enumerated()), id: \.element.id) { n, l in
+                    Text("\(n + 1) \(l.name)").tag(Optional(l.id))
+                }
+            }
+            .labelsHidden()
+            .fixedSize()
+            .help("Lista sobre la que actúan GO y Grabar cue")
+            if let list {
+                CueChips(list: list)
+            }
+            Button { controller.storeCue() } label: { Label("Grabar cue", systemImage: "record.circle") }
+                .help("Graba el programmer como cue después de la actual (⌘R). Solo guarda lo que cambiaste: tracking.")
+            HStack(spacing: 4) {
+                Text("Fade").foregroundStyle(.secondary)
+                TextField("Fade", value: $controller.defaultFadeTime, format: .number.precision(.fractionLength(0...1)))
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 44)
+                Text("s").foregroundStyle(.secondary)
+            }
+            .help("Tiempo de fade para cues nuevas")
         }
         .buttonStyle(.bordered)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
     }
+}
 
-    @ViewBuilder private func chips(_ cues: [Cue], empty: String) -> some View {
+private struct CueChips: View {
+    @Environment(ShowController.self) private var controller
+    let list: CueList
+
+    var body: some View {
+        let current = controller.cueIndex(of: list.id)
         ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    if cues.isEmpty {
-                        Text(empty).font(.caption).foregroundStyle(.secondary)
+                    if list.cues.isEmpty {
+                        Text("Sin cues: cambia algo (queda en el programmer) y pulsa Grabar cue")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
-                    ForEach(Array(cues.enumerated()), id: \.element.id) { index, cue in
-                        CueChip(cue: cue, number: index + 1).id(cue.id)
+                    ForEach(Array(list.cues.enumerated()), id: \.element.id) { index, cue in
+                        CueChip(list: list, cue: cue, index: index, isCurrent: current == index).id(cue.id)
                     }
                 }
                 .padding(.vertical, 2)
             }
-            .onChange(of: controller.currentCueID) { _, id in
-                if let id { withAnimation { proxy.scrollTo(id, anchor: .center) } }
+            .onChange(of: current) { _, index in
+                if let index, list.cues.indices.contains(index) {
+                    withAnimation { proxy.scrollTo(list.cues[index].id, anchor: .center) }
+                }
             }
         }
         .frame(maxWidth: .infinity)
@@ -76,86 +89,119 @@ struct CueBar: View {
 
 private struct CueChip: View {
     @Environment(ShowController.self) private var controller
+    let list: CueList
     let cue: Cue
-    let number: Int
+    let index: Int
+    let isCurrent: Bool
     @State private var editing = false
 
     var body: some View {
-        let isCurrent = controller.currentCueID == cue.id
-        let isFading = controller.activeFade?.cue.id == cue.id
-        Button { controller.fire(cue.id) } label: {
+        let progress = isCurrent ? controller.progress(of: list.id) : 1
+        Button { controller.fire(list: list.id, index: index) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    if !cue.isPreset { Text("\(number)").font(.caption.bold()).foregroundStyle(.secondary) }
+                    Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.secondary)
                     Text(cue.name).lineLimit(1)
                 }
-                Text(cue.isPreset ? "\(cue.entries.count) \(cue.entries.count == 1 ? "luminaria" : "luminarias") · \(formatted(cue.fadeTime))"
-                     : formatted(cue.fadeTime) + phaserNote)
-                    .font(.caption2).foregroundStyle(.secondary)
+                Text(summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
-            .frame(minWidth: 70, alignment: .leading)
+            .frame(minWidth: 80, alignment: .leading)
             .overlay(alignment: .bottom) {
-                if isFading {
-                    ProgressView(value: controller.fadeProgress).progressViewStyle(.linear).offset(y: 6)
+                if isCurrent && progress < 1 {
+                    ProgressView(value: progress).progressViewStyle(.linear).offset(y: 6)
                 }
             }
         }
         .tint(isCurrent ? .accentColor : nil)
-        .buttonStyle(.bordered)
         .overlay(RoundedRectangle(cornerRadius: 6).stroke(isCurrent ? Color.accentColor : .clear, lineWidth: 2))
         .contextMenu {
-            Button("Editar…") { editing = true }
-            Button("Actualizar con el estado actual") { controller.updateCue(cue.id) }
-            if isFading { Button("Terminar fade") { controller.finishFade() } }
-            if !cue.isPreset {
-                Button("Detener phasers en esta cue") { controller.setCueStopsPhasers(cue.id) }
-                Divider()
-                Button("Mover a la izquierda") { controller.moveCue(cue.id, by: -1) }
-                Button("Mover a la derecha") { controller.moveCue(cue.id, by: 1) }
-            }
+            Button("Editar tiempos…") { editing = true }
+            Button("Actualizar con el programmer") { controller.mergeProgrammer(into: cue.id, list: list.id) }
+                .disabled(controller.programmer.isEmpty)
+            Button("Detener phasers en esta cue") { controller.updateCue(list: list.id, cue: cue.id) { $0.phasers = [] } }
             Divider()
-            Button("Eliminar", role: .destructive) { controller.deleteCue(cue.id) }
+            Button("Mover a la izquierda") { controller.moveCue(list: list.id, cue: cue.id, by: -1) }
+            Button("Mover a la derecha") { controller.moveCue(list: list.id, cue: cue.id, by: 1) }
+            Divider()
+            Button("Eliminar", role: .destructive) { controller.deleteCue(list: list.id, cue: cue.id) }
         }
-        .popover(isPresented: $editing) { CueEditor(cue: cue) }
+        .popover(isPresented: $editing) { CueEditor(list: list, cue: cue) }
     }
 
-    private var phaserNote: String {
-        guard let phasers = cue.phasers else { return "" }
-        return phasers.isEmpty ? " · sin fx" : " · \(phasers.count) fx"
+    private var summary: String {
+        var parts = [cue.fade == 0 ? "corte" : "\(format(cue.fade)) s"]
+        if cue.delay > 0 { parts.append("d \(format(cue.delay))") }
+        if cue.spread > 0 { parts.append("fan \(format(cue.spread))") }
+        if !cue.featureTiming.isEmpty { parts.append("⏱") }
+        if let phasers = cue.phasers { parts.append(phasers.isEmpty ? "sin fx" : "\(phasers.count) fx") }
+        return parts.joined(separator: " · ")
     }
 
-    private func formatted(_ seconds: Double) -> String {
-        seconds == 0 ? "corte" : "\(seconds.formatted(.number.precision(.fractionLength(0...1)))) s"
+    private func format(_ seconds: Double) -> String {
+        seconds.formatted(.number.precision(.fractionLength(0...1)))
     }
 }
 
+/// Name and timing of a cue: base fade/delay, spread across fixtures, and per-feature overrides.
 private struct CueEditor: View {
     @Environment(ShowController.self) private var controller
-    @Environment(\.dismiss) private var dismiss
+    let list: CueList
     let cue: Cue
-    @State private var name = ""
-    @State private var fade = 0.0
 
     var body: some View {
+        let current = controller.list(list.id)?.cues.first { $0.id == cue.id } ?? cue
         Form {
-            TextField("Nombre", text: $name)
-            TextField("Fade (s)", value: $fade, format: .number.precision(.fractionLength(0...2)))
-            Text(cue.isPreset ? "Preset con \(cue.entries.count) luminarias" : "Cue completa con objetivo espacial")
-                .font(.caption).foregroundStyle(.secondary)
-            HStack {
-                Spacer()
-                Button("Guardar") {
-                    controller.updateCueProperties(cue.id, name: name, fadeTime: fade)
-                    dismiss()
-                }
-                .keyboardShortcut(.defaultAction)
+            TextField("Nombre", text: bind(\.name, current))
+            Section("Tiempos") {
+                number("Fade (s)", bind(\.fade, current))
+                number("Delay (s)", bind(\.delay, current))
+                number("Fan / spread (s)", bind(\.spread, current))
+                    .help("Reparte el delay entre las luminarias en el orden en que se grabaron")
             }
+            Section("Por feature (vacío = usa el de la cue)") {
+                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 6) {
+                    GridRow {
+                        Text("")
+                        Text("Fade").foregroundStyle(.secondary)
+                        Text("Delay").foregroundStyle(.secondary)
+                    }
+                    ForEach(FeatureGroup.allCases, id: \.self) { feature in
+                        GridRow {
+                            Text(feature.rawValue)
+                            optional(feature, \.fade, current)
+                            optional(feature, \.delay, current)
+                        }
+                    }
+                }
+            }
+            Text("\(current.values.count) luminarias con cambios · tracking: lo demás viene de cues anteriores")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        .padding()
-        .frame(width: 260)
-        .onAppear {
-            name = cue.name
-            fade = cue.fadeTime
-        }
+        .formStyle(.grouped)
+        .frame(width: 340)
+    }
+
+    private func bind<T>(_ key: WritableKeyPath<Cue, T>, _ current: Cue) -> Binding<T> {
+        Binding(get: { current[keyPath: key] },
+                set: { v in controller.updateCue(list: list.id, cue: cue.id) { $0[keyPath: key] = v } })
+    }
+
+    private func number(_ label: String, _ value: Binding<Double>) -> some View {
+        TextField(label, value: Binding(get: { value.wrappedValue }, set: { value.wrappedValue = max(0, $0) }),
+                  format: .number.precision(.fractionLength(0...2)))
+    }
+
+    private func optional(_ feature: FeatureGroup, _ key: WritableKeyPath<CueTiming, Double?>, _ current: Cue) -> some View {
+        TextField("—", value: Binding<Double?>(
+            get: { current.featureTiming[feature]?[keyPath: key] },
+            set: { v in
+                controller.updateCue(list: list.id, cue: cue.id) { c in
+                    var t = c.featureTiming[feature] ?? CueTiming()
+                    t[keyPath: key] = v.map { max(0, $0) }
+                    c.featureTiming[feature] = (t.fade == nil && t.delay == nil) ? nil : t
+                }
+            }), format: .number.precision(.fractionLength(0...2)))
+            .textFieldStyle(.roundedBorder)
+            .frame(width: 70)
     }
 }

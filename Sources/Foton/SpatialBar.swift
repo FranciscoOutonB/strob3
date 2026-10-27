@@ -1,66 +1,97 @@
 import FotonCore
 import SwiftUI
 
-/// Bottom bar: spatial target, target effects and masters.
+/// Bottom bar: markers (named points heads follow), their movement, and the masters.
 struct SpatialBar: View {
     @Environment(ShowController.self) private var controller
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
-        @Bindable var controller = controller
+        let markers = controller.show.markers
+        let marker = controller.activeMarker ?? markers[0]
         VStack(alignment: .leading, spacing: 8) {
-        HStack(spacing: 16) {
-            Label("Objetivo", systemImage: "scope").foregroundStyle(.orange).fixedSize()
-            axis("X", \.x)
-            axis("Y", \.y)
-            axis("Z", \.z)
-            Button("Apuntar selección") { controller.aimSelected(at: controller.show.target) }
-            Button("Seguir") { controller.followSelected() }
-                .help("Las luminarias seleccionadas siguen el objetivo continuamente")
-            Spacer()
-        }
-        HStack(spacing: 16) {
-            Picker("Efecto", selection: $controller.show.effect) {
-                ForEach(TargetEffect.allCases, id: \.self) { Text($0.rawValue) }
-            }
-            .fixedSize()
-            .onChange(of: controller.show.effect) { _, new in
-                if new == .none { controller.show.target = controller.effectCenter }
-            }
-            if controller.show.effect != .none {
-                HStack(spacing: 6) {
-                    Text("Radio").fixedSize()
-                    Slider(value: $controller.show.effectRadius, in: 0.2...8).frame(width: 80)
+            HStack(spacing: 10) {
+                Picker("Marcador", selection: Binding(get: { controller.activeMarkerID }, set: { controller.activeMarkerID = $0 })) {
+                    ForEach(Array(markers.enumerated()), id: \.element.id) { n, m in
+                        Text("\(n + 1) \(m.name)").tag(m.id)
+                    }
                 }
-                HStack(spacing: 6) {
-                    Text("Vel.").fixedSize()
-                    Slider(value: $controller.show.effectSpeed, in: 0.01...1.5).frame(width: 80)
+                .fixedSize()
+                .help("Marcador activo: lo mueves en la planta y es al que se ponen a seguir las luminarias")
+                Circle().fill(Color(hue: marker.hue, saturation: 0.9, brightness: 1)).frame(width: 10, height: 10)
+                Button { controller.addMarker() } label: { Image(systemName: "plus") }
+                    .help("Nuevo marcador")
+                Menu {
+                    Button("Renombrar…") {
+                        newName = marker.name
+                        renaming = true
+                    }
+                    Button("Eliminar", role: .destructive) { controller.deleteMarker(marker.id) }
+                        .disabled(marker.id == Marker.mainID)
+                } label: { Image(systemName: "ellipsis") }
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                axis("X", \.x, marker)
+                axis("Y", \.y, marker)
+                axis("Z", \.z, marker)
+                Button("Seguir") { controller.followSelected() }
+                    .help("Las luminarias seleccionadas siguen a «\(marker.name)» (en el programmer)")
+                    .disabled(controller.selection.isEmpty)
+                Button("Apuntar") { controller.aimSelected(at: controller.markerPositions[marker.id] ?? marker.spatial.center) }
+                    .help("Apunta una vez al marcador y se queda fijo")
+                    .disabled(controller.selection.isEmpty)
+                Spacer()
+            }
+            HStack(spacing: 16) {
+                Picker("Movimiento", selection: Binding(get: { marker.spatial.effect },
+                                                         set: { v in controller.updateMarker(marker.id) { $0.spatial.effect = v } })) {
+                    ForEach(TargetEffect.allCases, id: \.self) { Text($0.rawValue) }
                 }
+                .fixedSize()
+                if marker.spatial.effect != .none {
+                    HStack(spacing: 6) {
+                        Text("Radio").fixedSize()
+                        Slider(value: Binding(get: { marker.spatial.radius },
+                                              set: { v in controller.updateMarker(marker.id) { $0.spatial.radius = v } }),
+                               in: 0.2...8).frame(width: 80)
+                    }
+                    HStack(spacing: 6) {
+                        Text("Vel.").fixedSize()
+                        Slider(value: Binding(get: { marker.spatial.speed },
+                                              set: { v in controller.updateMarker(marker.id) { $0.spatial.speed = v } }),
+                               in: 0.01...1.5).frame(width: 80)
+                    }
+                }
+                Spacer()
+                @Bindable var controller = controller
+                HStack(spacing: 6) {
+                    Text("Master").fixedSize()
+                    Slider(value: $controller.grandMaster, in: 0...1).frame(width: 100)
+                }
+                Toggle("Blackout", isOn: $controller.blackout)
+                    .toggleStyle(.button)
+                    .tint(.red)
             }
-
-            Spacer()
-
-            HStack(spacing: 6) {
-                Text("Master").fixedSize()
-                Slider(value: $controller.grandMaster, in: 0...1).frame(width: 100)
-            }
-            Toggle("Blackout", isOn: $controller.blackout)
-                .toggleStyle(.button)
-                .tint(.red)
-        }
         }
         .buttonStyle(.bordered)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
+        .alert("Renombrar marcador", isPresented: $renaming) {
+            TextField("Nombre", text: $newName)
+            Button("Guardar") { controller.updateMarker(marker.id) { $0.name = newName } }
+            Button("Cancelar", role: .cancel) {}
+        }
     }
 
-    private func axis(_ label: String, _ key: WritableKeyPath<Vec3, Double>) -> some View {
+    private func axis(_ label: String, _ key: WritableKeyPath<Vec3, Double>, _ marker: Marker) -> some View {
         let binding = Binding<Double>(
-            get: { controller.effectCenter[keyPath: key] },
+            get: { marker.spatial.center[keyPath: key] },
             set: { value in
-                var t = controller.effectCenter
-                t[keyPath: key] = value
-                controller.setTarget(t)
+                var c = marker.spatial.center
+                c[keyPath: key] = value
+                controller.setMarkerCenter(marker.id, c)
             }
         )
         return HStack(spacing: 4) {

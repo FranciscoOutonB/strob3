@@ -2,7 +2,7 @@ import FotonCore
 import SwiftUI
 
 enum BottomPanel {
-    case faders, phasers, hidden
+    case faders, presets, phasers, executors, hidden
 }
 
 enum StageMode: String, CaseIterable {
@@ -32,9 +32,15 @@ struct ContentView: View {
                 case .faders:
                     Divider()
                     InspectorView()
+                case .presets:
+                    Divider()
+                    PresetPanel()
                 case .phasers:
                     Divider()
                     PhaserPanel()
+                case .executors:
+                    Divider()
+                    PlaybackPanel()
                 case .hidden:
                     EmptyView()
                 }
@@ -42,6 +48,8 @@ struct ContentView: View {
                 CueBar()
                 Divider()
                 SpatialBar()
+                Divider()
+                CommandLineBar()
             }
         }
         .toolbar {
@@ -56,12 +64,14 @@ struct ContentView: View {
                 OutputStatus(showSettings: $showOutput)
                 Picker("Panel", selection: $bottom) {
                     Label("Faders", systemImage: "slider.vertical.3").tag(BottomPanel.faders)
+                    Label("Presets", systemImage: "square.grid.3x2").tag(BottomPanel.presets)
                     Label("Phasers", systemImage: "waveform.path").tag(BottomPanel.phasers)
+                    Label("Executors", systemImage: "slider.horizontal.below.square.filled.and.square").tag(BottomPanel.executors)
                     Label("Ocultar", systemImage: "rectangle.bottomhalf.inset.filled").tag(BottomPanel.hidden)
                 }
                 .pickerStyle(.segmented)
                 .labelStyle(.iconOnly)
-                .help("Panel inferior: faders, phasers u oculto")
+                .help("Panel inferior: faders, presets, phasers, executors u oculto")
             }
         }
         .sheet(isPresented: $showOutput) { OutputSettingsView() }

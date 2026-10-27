@@ -1,69 +1,105 @@
 import Foundation
 
-/// What a cue stores for one fixture.
-public struct CueEntry: Codable, Hashable, Sendable {
-    public var fixtureID: UUID
-    public var state: FixtureState
-    public var followsTarget: Bool
+/// Fade/delay override for one feature group in a cue.
+public struct CueTiming: Codable, Hashable, Sendable {
+    public var fade: Double?
+    public var delay: Double?
 
-    public init(fixtureID: UUID, state: FixtureState, followsTarget: Bool) {
-        self.fixtureID = fixtureID
-        self.state = state
-        self.followsTarget = followsTarget
+    public init(fade: Double? = nil, delay: Double? = nil) {
+        self.fade = fade
+        self.delay = delay
     }
 }
 
-/// Spatial target and effect, so a cue can also move the target or start an effect.
-public struct SpatialSnapshot: Codable, Hashable, Sendable {
-    public var center: Vec3
-    public var effect: TargetEffect
-    public var radius: Double
-    public var speed: Double
-
-    public init(center: Vec3, effect: TargetEffect, radius: Double, speed: Double) {
-        self.center = center
-        self.effect = effect
-        self.radius = radius
-        self.speed = speed
-    }
-
-    public func interpolated(to other: SpatialSnapshot, _ t: Double) -> SpatialSnapshot {
-        SpatialSnapshot(center: Vec3(center.simd + (other.center.simd - center.simd) * t),
-                        effect: t > 0 ? other.effect : effect,
-                        radius: lerp(radius, other.radius, t),
-                        speed: lerp(speed, other.speed, t))
-    }
-}
-
-/// A recorded look. A cue with every fixture plus spatial data is a full cue;
-/// one with only some fixtures and no spatial data works as a preset that only touches those fixtures.
+/// A step in a cue list. With tracking it only stores what changes; earlier values carry on.
 public struct Cue: Codable, Hashable, Identifiable, Sendable {
     public var id = UUID()
     public var name: String
-    /// Fade time in seconds.
-    public var fadeTime: Double
-    public var entries: [CueEntry]
-    public var spatial: SpatialSnapshot?
-    /// Phasers running when the cue was recorded (full cues only). Firing the cue runs exactly these.
+    public var fade: Double = 2
+    public var delay: Double = 0
+    /// Extra delay spread across `order`: the first fixture starts at `delay`, the last at `delay + spread`.
+    public var spread: Double = 0
+    public var featureTiming: [FeatureGroup: CueTiming] = [:]
+    /// Changes per fixture (may reference presets).
+    public var values: [UUID: FixtureValues] = [:]
+    /// Fixture order for `spread` (the selection order when stored).
+    public var order: [UUID] = []
+    /// Marker moves, if the cue changes any.
+    public var markers: [UUID: SpatialSnapshot] = [:]
+    /// Phasers running from this cue on; nil keeps whatever was running.
     public var phasers: [UUID]?
 
-    public init(name: String, fadeTime: Double = 2, entries: [CueEntry], spatial: SpatialSnapshot? = nil, phasers: [UUID]? = nil) {
+    public init(name: String, fade: Double = 2, values: [UUID: FixtureValues] = [:], order: [UUID] = [],
+                markers: [UUID: SpatialSnapshot] = [:], phasers: [UUID]? = nil) {
         self.name = name
-        self.fadeTime = fadeTime
-        self.entries = entries
-        self.spatial = spatial
+        self.fade = fade
+        self.values = values
+        self.order = order
+        self.markers = markers
         self.phasers = phasers
     }
 
-    public var isPreset: Bool { spatial == nil }
+    public func timing(for feature: FeatureGroup) -> (fade: Double, delay: Double) {
+        let o = featureTiming[feature]
+        return (o?.fade ?? fade, o?.delay ?? delay)
+    }
 
-    /// Snapshot of `fixtures` (all of them, or only `only` if given).
-    public static func record(name: String, fadeTime: Double, fixtures: [Fixture], only: Set<UUID>? = nil,
-                              spatial: SpatialSnapshot?, phasers: [UUID]? = nil) -> Cue {
-        let entries = fixtures
-            .filter { only?.contains($0.id) ?? true }
-            .map { CueEntry(fixtureID: $0.id, state: $0.state, followsTarget: $0.followsTarget) }
-        return Cue(name: name, fadeTime: fadeTime, entries: entries, spatial: spatial, phasers: phasers)
+    /// Spread delay of one fixture.
+    public func fixtureDelay(_ id: UUID) -> Double {
+        guard spread > 0, order.count > 1, let i = order.firstIndex(of: id) else { return 0 }
+        return spread * Double(i) / Double(order.count - 1)
+    }
+
+    /// Time until every attribute of `features` has finished.
+    public func totalTime(for features: Set<FeatureGroup>) -> Double {
+        let longest = features.map { timing(for: $0) }.map { $0.fade + $0.delay }.max() ?? 0
+        return longest + spread
+    }
+
+    /// Feature groups this cue changes.
+    public func features(modes: [UUID: FixtureMode]) -> Set<FeatureGroup> {
+        var result = Set<FeatureGroup>()
+        for (id, v) in values {
+            guard let mode = modes[id] else { continue }
+            for f in FeatureGroup.allCases where v.touches(f, mode: mode) { result.insert(f) }
+        }
+        if !markers.isEmpty { result.insert(.position) }
+        return result
+    }
+}
+
+/// A cue list played by an executor.
+public struct CueList: Codable, Hashable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var cues: [Cue] = []
+
+    public init(id: UUID = UUID(), name: String, cues: [Cue] = []) {
+        self.id = id
+        self.name = name
+        self.cues = cues
+    }
+
+    /// Tracked values at `index`: every cue up to it layered in order.
+    public func tracked(upTo index: Int, modes: [UUID: FixtureMode]) -> [UUID: FixtureValues] {
+        var result: [UUID: FixtureValues] = [:]
+        for cue in cues.prefix(index + 1) {
+            for (id, values) in cue.values {
+                guard let mode = modes[id] else { continue }
+                result[id, default: FixtureValues()].merge(values, mode: mode)
+            }
+        }
+        return result
+    }
+
+    /// Last known state of each marker at `index`.
+    public func trackedMarkers(upTo index: Int) -> [UUID: SpatialSnapshot] {
+        cues.prefix(index + 1).reduce(into: [:]) { result, cue in result.merge(cue.markers) { _, new in new } }
+    }
+
+    /// Phasers that should be running at `index` (nil if no cue up to it says).
+    public func trackedPhasers(upTo index: Int) -> [UUID]? {
+        cues.prefix(index + 1).last { $0.phasers != nil }?.phasers
     }
 }
 
@@ -84,35 +120,172 @@ extension FixtureState {
     }
 }
 
-/// A cue transition in progress. It remembers where every fixture started so the fade is stable.
-public struct CueFade: Sendable {
-    public let cue: Cue
-    private let from: [UUID: FixtureState]
-    private let fromSpatial: SpatialSnapshot
+/// Runtime state of one executor playing a cue list.
+public struct Playback: Sendable {
+    public let listID: UUID
+    public private(set) var cueIndex: Int?
+    /// Executor fader: scales this playback's dimmer (HTP).
+    public var level: Double = 1
+    /// Last-takes-precedence order between playbacks; higher wins.
+    public private(set) var priority = 0
+    private var cue: Cue?
+    private var from: [UUID: FixtureValues] = [:]
+    private var to: [UUID: FixtureValues] = [:]
+    private var start = 0.0
+    private var duration = 0.0
 
-    public init(cue: Cue, fixtures: [Fixture], spatial: SpatialSnapshot) {
-        self.cue = cue
-        let ids = Set(cue.entries.map(\.fixtureID))
-        from = Dictionary(uniqueKeysWithValues: fixtures.filter { ids.contains($0.id) }.map { ($0.id, $0.state) })
-        fromSpatial = spatial
+    public init(listID: UUID) {
+        self.listID = listID
     }
 
-    /// Fade progress (0…1) after `elapsed` seconds, with ease-in-out.
-    public func progress(elapsed: Double) -> Double {
-        guard cue.fadeTime > 0 else { return 1 }
-        let x = min(max(elapsed / cue.fadeTime, 0), 1)
-        return x * x * (3 - 2 * x)
-    }
+    public var isActive: Bool { cueIndex != nil }
+    public var currentCue: Cue? { cue }
 
-    /// Writes the blended states into `fixtures` and returns the blended spatial snapshot (if the cue has one).
-    public func apply(progress t: Double, to fixtures: inout [Fixture]) -> SpatialSnapshot? {
-        let entries = Dictionary(cue.entries.map { ($0.fixtureID, $0) }, uniquingKeysWith: { _, last in last })
-        for i in fixtures.indices {
-            guard let entry = entries[fixtures[i].id], let start = from[fixtures[i].id] else { continue }
-            fixtures[i].state = start.interpolated(to: entry.state, t)
-            fixtures[i].followsTarget = entry.followsTarget
+    /// Starts the transition to cue `index`.
+    /// - Parameters:
+    ///   - target: tracked values for that cue, presets resolved.
+    ///   - visible: what each fixture shows right now (start point for attributes this playback didn't own yet).
+    public mutating func go(to index: Int, cue: Cue, target: [UUID: FixtureValues], visible: [UUID: FixtureState],
+                            modes: [UUID: FixtureMode], time: Double, priority: Int) {
+        var start: [UUID: FixtureValues] = [:]
+        let current = values(at: time, modes: modes)
+        for (id, wanted) in target {
+            var s = current[id] ?? FixtureValues()
+            let shown = visible[id] ?? FixtureState()
+            for kind in wanted.values.keys where s.values[kind] == nil {
+                // Dimmer is HTP: fade in from this playback's own zero, not from what others show.
+                s.values[kind] = kind == .intensity ? 0 : shown[kind]
+            }
+            if wanted.pan != nil, s.pan == nil { s.pan = shown.pan }
+            if wanted.tilt != nil, s.tilt == nil { s.tilt = shown.tilt }
+            start[id] = s
         }
-        return cue.spatial.map { fromSpatial.interpolated(to: $0, t) }
+        // Fixtures this playback lit but the new cue doesn't track: fade their dimmer out.
+        var target = target
+        for (id, old) in current where old.values[.intensity] != nil && target[id]?.values[.intensity] == nil {
+            start[id, default: old].values[.intensity] = old.values[.intensity]
+            target[id, default: FixtureValues()].values[.intensity] = 0
+        }
+        var features = cue.features(modes: modes)
+        if target.values.contains(where: { $0.values[.intensity] != nil }) { features.insert(.dimmer) }
+        self.duration = cue.totalTime(for: features)
+        self.cue = cue
+        self.cueIndex = index
+        self.from = start
+        self.to = target
+        self.start = time
+        self.priority = priority
+    }
+
+    public mutating func release() {
+        cueIndex = nil
+        cue = nil
+        from = [:]
+        to = [:]
+    }
+
+    /// Overall progress 0…1 of the running transition.
+    public func progress(at time: Double) -> Double {
+        guard cue != nil else { return 1 }
+        return duration > 0 ? min(max((time - start) / duration, 0), 1) : 1
+    }
+
+    public func isFading(at time: Double) -> Bool { progress(at: time) < 1 }
+
+    /// Current values per fixture, honouring per-feature fade/delay and the fixture spread.
+    public func values(at time: Double, modes: [UUID: FixtureMode]) -> [UUID: FixtureValues] {
+        guard let cue else { return [:] }
+        let elapsed = time - start
+        func amount(_ feature: FeatureGroup, _ id: UUID) -> Double {
+            let (fade, delay) = cue.timing(for: feature)
+            let t = elapsed - delay - cue.fixtureDelay(id)
+            guard fade > 0 else { return t >= 0 ? 1 : 0 }
+            let x = min(max(t / fade, 0), 1)
+            return x * x * (3 - 2 * x)
+        }
+        var result: [UUID: FixtureValues] = [:]
+        for (id, target) in to {
+            let a = from[id] ?? FixtureValues()
+            var v = FixtureValues()
+            for (kind, b) in target.values {
+                let p = amount(kind.feature, id)
+                v.values[kind] = lerp(a.values[kind] ?? b, b, p)
+            }
+            let position = amount(.position, id)
+            if let b = target.pan { v.pan = lerp(a.pan ?? b, b, position) }
+            if let b = target.tilt { v.tilt = lerp(a.tilt ?? b, b, position) }
+            v.follow = position > 0 ? target.follow : a.follow ?? target.follow
+            if let mode = modes[id] {
+                for (name, b) in target.raw {
+                    let feature = mode.channels.first { $0.name == name }?.kind.feature ?? .control
+                    v.raw[name] = amount(feature, id) > 0 ? b : a.raw[name] ?? b
+                }
+            }
+            result[id] = v
+        }
+        return result
+    }
+}
+
+/// Combines playbacks over the fixtures' default looks: dimmer HTP (scaled by each executor), the rest LTP.
+public enum Mixer {
+    public static func mix(_ fixtures: [Fixture], playbacks: [Playback], time: Double) -> [Fixture] {
+        let modes = Dictionary(fixtures.map { ($0.id, $0.mode) }, uniquingKeysWith: { a, _ in a })
+        let active = playbacks.filter(\.isActive).sorted { $0.priority < $1.priority }
+        let layers = active.map { ($0.level, $0.values(at: time, modes: modes)) }
+        return fixtures.map { fixture in
+            var f = fixture
+            var dimmer: Double?
+            for (level, values) in layers {
+                guard var v = values[f.id] else { continue }
+                if let d = v.values.removeValue(forKey: .intensity) {
+                    dimmer = max(dimmer ?? 0, d * level)
+                }
+                f.state = v.applied(to: f.state)
+                if let follow = v.follow { f.follow = follow }
+            }
+            if let dimmer { f.state[.intensity] = dimmer }
+            return f
+        }
+    }
+}
+
+// MARK: - Legacy (shows saved before tracking cue lists)
+
+/// Cue format used before tracking: a full snapshot per fixture, plus an optional target snapshot.
+struct LegacyCue: Decodable {
+    struct Entry: Decodable {
+        var fixtureID: UUID
+        var state: FixtureState
+        var followsTarget: Bool
+    }
+
+    var id: UUID
+    var name: String
+    var fadeTime: Double
+    var entries: [Entry]
+    var spatial: SpatialSnapshot?
+    var phasers: [UUID]?
+
+    /// Old cues without spatial data were presets fired on top of the cue list.
+    var wasPreset: Bool { spatial == nil }
+
+    var converted: Cue {
+        var cue = Cue(name: name, fade: fadeTime)
+        cue.id = id
+        for e in entries {
+            var v = FixtureValues()
+            v.values = e.state.values
+            v.pan = e.state.pan
+            v.tilt = e.state.tilt
+            v.raw = e.state.raw
+            v.follow = e.followsTarget ? .marker(Marker.mainID) : Follow.none
+            cue.values[e.fixtureID] = v
+        }
+        cue.order = entries.map(\.fixtureID)
+        if let spatial { cue.markers = [Marker.mainID: spatial] }
+        cue.phasers = phasers
+        return cue
     }
 }
 

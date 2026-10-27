@@ -34,9 +34,8 @@ struct FotonApp: App {
                 Button("Terminar fade") { controller.finishFade() }.keyboardShortcut(".", modifiers: [.command])
                 Button("Clear programmer") { controller.clearProgrammer() }.keyboardShortcut("k")
                 Divider()
-                Button("Grabar cue") { controller.recordCue() }.keyboardShortcut("r")
-                Button("Grabar preset de la selección") { controller.recordPreset() }
-                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                Button("Grabar cue") { controller.storeCue() }.keyboardShortcut("r")
+                Button("Off lista seleccionada") { controller.off() }
             }
             CommandMenu("Luminarias") {
                 Button("Importar librería…") { controller.importLibrary() }.keyboardShortcut("i")
@@ -47,7 +46,7 @@ struct FotonApp: App {
                 Button("Guardar grupo con la selección") { controller.storeGroup() }
                     .keyboardShortcut("g", modifiers: [.command, .option])
                 OrderMenu(action: controller.orderSelection) { Text("Ordenar selección") }
-                Button("Apuntar al objetivo") { controller.aimSelected(at: controller.show.target) }
+                Button("Seguir marcador activo") { controller.followSelected() }
                     .keyboardShortcut("t")
                 Divider()
                 Button(controller.blackout ? "Quitar blackout" : "Blackout") { controller.blackout.toggle() }

@@ -152,23 +152,6 @@ import simd
         #expect(a.interpolated(to: b, 0).raw["Gobo"] == nil)
     }
 
-    @Test func fadeOnlyTouchesRecordedFixtures() {
-        var fixtures = [Fixture(name: "A", profile: BuiltInLibrary.movingWash),
-                        Fixture(name: "B", profile: BuiltInLibrary.movingWash)]
-        fixtures[0].state[.intensity] = 1
-        fixtures[1].state[.intensity] = 1
-        let preset = Cue.record(name: "P", fadeTime: 2, fixtures: fixtures, only: [fixtures[0].id], spatial: nil)
-        fixtures[0].state[.intensity] = 0
-        fixtures[1].state[.intensity] = 0.3
-        let spatial = SpatialSnapshot(center: .zero, effect: .none, radius: 1, speed: 1)
-        let fade = CueFade(cue: preset, fixtures: fixtures, spatial: spatial)
-        #expect(fade.progress(elapsed: 1) == 0.5)
-        #expect(fade.apply(progress: 0.5, to: &fixtures) == nil)
-        #expect(fixtures[0].state[.intensity] == 0.5)
-        #expect(fixtures[1].state[.intensity] == 0.3)
-        #expect(preset.isPreset)
-    }
-
     @Test func spatialFade() {
         let a = SpatialSnapshot(center: Vec3(0, 0, 0), effect: .none, radius: 1, speed: 0.1)
         let b = SpatialSnapshot(center: Vec3(4, 2, 0), effect: .circle, radius: 3, speed: 0.3)
@@ -180,7 +163,7 @@ import simd
     @Test func oldShowFilesStillDecode() throws {
         let json = #"{"fixtures": [], "stageWidth": 20}"#
         let show = try JSONDecoder().decode(Show.self, from: Data(json.utf8))
-        #expect(show.stageWidth == 20 && show.cues.isEmpty)
+        #expect(show.stageWidth == 20 && show.cueLists.count == 1 && show.cueLists[0].cues.isEmpty)
     }
 }
 
@@ -208,10 +191,10 @@ import simd
 
     @Test func programmerFollowOverridesPlayback() {
         var base = Fixture(name: "S", profile: BuiltInLibrary.movingSpot, position: Vec3(0, 5, 0))
-        base.followsTarget = false
+        base.follow = .none
         var programmer = Programmer()
-        programmer[base.id].followsTarget = true
-        let out = Composer.compose(base: [base], programmer: programmer, phasers: [], target: Vec3(3, 0, 0), time: 0)[0]
+        programmer[base.id].follow = .marker(Marker.mainID)
+        let out = Composer.compose(base: [base], programmer: programmer, phasers: [], markers: [Marker.mainID: Vec3(3, 0, 0)], time: 0)[0]
         let dir = Spatial.beamDirection(of: out)
         #expect(simd_distance(dir, simd_normalize(SIMD3(3, -5, 0))) < 1e-9)
     }
@@ -246,10 +229,38 @@ import simd
         var f = Fixture(name: "D", profile: BuiltInLibrary.dimmer)
         f.state[.intensity] = 0.8
         let p = Phaser(name: "P", fixtureIDs: [f.id], attribute: .dimmer, form: .square, speed: 1, size: 1)
-        let on = Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0]
-        let off = Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.75)[0]
+        let on = Composer.compose(base: [f], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: 0.25)[0]
+        let off = Composer.compose(base: [f], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: 0.75)[0]
         #expect(on.state[.intensity] == 0.8)
         #expect(off.state[.intensity] == 0)
+    }
+
+    @Test func rangeKeepsAFloor() {
+        var f = Fixture(name: "D", profile: BuiltInLibrary.dimmer)
+        f.state[.intensity] = 1
+        let p = Phaser(name: "P", fixtureIDs: [f.id], attribute: .dimmer, form: .sine, speed: 1, range: 0.3...0.9)
+        let levels = stride(from: 0.0, to: 1, by: 0.05).map {
+            Composer.compose(base: [f], programmer: Programmer(), phasers: [p], markers: [:], time: $0)[0].state[.intensity]
+        }
+        #expect(abs(levels.min()! - 0.3) < 1e-9 && abs(levels.max()! - 0.9) < 1e-9)
+    }
+
+    @Test func hueRangeStaysInBand() {
+        var f = Fixture(name: "W", profile: BuiltInLibrary.movingWash)
+        f.state[.intensity] = 1
+        let p = Phaser(name: "H", fixtureIDs: [f.id], attribute: .hue, form: .rampUp, speed: 1, range: (2.0 / 3)...(2.0 / 3))
+        let out = Composer.compose(base: [f], programmer: Programmer(), phasers: [p], markers: [:], time: 0.4)[0]
+        #expect(abs(out.state[.blue] - 1) < 1e-9 && out.state[.red] < 1e-9) // pure blue
+    }
+
+    @Test func legacySizeBecomesRange() throws {
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(
+            Phaser(name: "P", fixtureIDs: [], attribute: .pan))) as! [String: Any]
+        json["low"] = nil
+        json["high"] = nil
+        json["size"] = 45
+        let back = try JSONDecoder().decode(Phaser.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(back.low == -45 && back.high == 45)
     }
 
     @Test func sizeAboveFullClipsDimmer() {
@@ -257,7 +268,7 @@ import simd
         f.state[.intensity] = 1
         let p = Phaser(name: "P", fixtureIDs: [f.id], attribute: .dimmer, form: .triangle, speed: 1, size: 2)
         func level(_ t: Double) -> Double {
-            Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: t)[0].state[.intensity]
+            Composer.compose(base: [f], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: t)[0].state[.intensity]
         }
         #expect(level(0.25) == 0)      // triangle at 0.5 → off at 200% (would be 50% at 100%)
         #expect(level(0.5) == 1)       // peak still reaches full
@@ -270,16 +281,16 @@ import simd
         f.state[.intensity] = 1
         var p = Phaser(name: "P", fixtureIDs: [f.id], attribute: .dimmer, form: .square, speed: 1, size: 1)
         p.invert = true
-        #expect(Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0].state[.intensity] == 0)
-        #expect(Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: 0.75)[0].state[.intensity] == 1)
+        #expect(Composer.compose(base: [f], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: 0.25)[0].state[.intensity] == 0)
+        #expect(Composer.compose(base: [f], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: 0.75)[0].state[.intensity] == 1)
     }
 
     @Test func invertReversesTargetCircle() {
         let head = Fixture(name: "S", profile: BuiltInLibrary.movingSpot, position: Vec3(0, 6, 0))
         var p = Phaser(name: "C", fixtureIDs: [head.id], attribute: .targetCircle, speed: 1, size: 2, spread: 0)
-        let normal = Composer.compose(base: [head], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0]
+        let normal = Composer.compose(base: [head], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: 0.25)[0]
         p.invert = true
-        let inverted = Composer.compose(base: [head], programmer: Programmer(), phasers: [p], target: .zero, time: 0.25)[0]
+        let inverted = Composer.compose(base: [head], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: 0.25)[0]
         #expect(abs(Spatial.floorHit(of: normal)!.z - 2) < 1e-6)
         #expect(abs(Spatial.floorHit(of: inverted)!.z + 2) < 1e-6)
     }
@@ -303,19 +314,12 @@ import simd
     @Test func targetCircleSpreadsAimPoints() {
         let heads = (0..<2).map { Fixture(name: "S\($0)", profile: BuiltInLibrary.movingSpot, position: Vec3(Double($0), 6, 0)) }
         let p = Phaser(name: "C", fixtureIDs: heads.map(\.id), attribute: .targetCircle, speed: 0, size: 2, spread: 360)
-        let out = Composer.compose(base: heads, programmer: Programmer(), phasers: [p], target: Vec3(0, 0, 0), time: 0)
+        let out = Composer.compose(base: heads, programmer: Programmer(), phasers: [p], markers: [Marker.mainID: Vec3(0, 0, 0)], time: 0)
         // Fixture 0 aims at (2,0,0), fixture 1 at (-2,0,0)
         #expect(abs(Spatial.floorHit(of: out[0])!.x - 2) < 1e-6)
         #expect(abs(Spatial.floorHit(of: out[1])!.x + 2) < 1e-6)
     }
 
-    @Test func oldCuesDecodeWithoutPhasers() throws {
-        let cue = Cue(name: "C", entries: [])
-        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(cue)) as! [String: Any]
-        json["phasers"] = nil
-        let back = try JSONDecoder().decode(Cue.self, from: JSONSerialization.data(withJSONObject: json))
-        #expect(back.phasers == nil)
-    }
 }
 
 @Suite struct OrderAndInvertTests {
@@ -349,10 +353,10 @@ import simd
         let target = Vec3(-3, 0, 2)
         let base = [normal, inverted].map { f -> Fixture in
             var f = f
-            f.followsTarget = true
+            f.follow = .marker(Marker.mainID)
             return f
         }
-        let out = Composer.compose(base: base, programmer: Programmer(), phasers: [], target: target, time: 0)
+        let out = Composer.compose(base: base, programmer: Programmer(), phasers: [], markers: [Marker.mainID: target], time: 0)
         let expected = simd_normalize(target.simd - normal.position.simd)
         for f in out { #expect(simd_distance(Spatial.beamDirection(of: f), expected) < 1e-9) }
         // Stored values are mirrored, but the head physically points the same way, so the DMX matches.
@@ -365,7 +369,7 @@ import simd
         left.invertPan = true
         let right = Fixture(name: "R", profile: BuiltInLibrary.movingSpot)
         let p = Phaser(name: "P", fixtureIDs: [left.id, right.id], attribute: .pan, form: .rampUp, speed: 1, size: 30, spread: 0)
-        let out = Composer.compose(base: [left, right], programmer: Programmer(), phasers: [p], target: .zero, time: 0.75)
+        let out = Composer.compose(base: [left, right], programmer: Programmer(), phasers: [p], markers: [Marker.mainID: .zero], time: 0.75)
         #expect(out[0].physicalPan == -out[1].physicalPan && out[1].physicalPan != 0)
     }
 
@@ -401,5 +405,201 @@ import simd
         #expect(Self.names(FixtureOrder.viewerLeftToRight.apply(to: fx, viewer: side), fx) == ["front", "back"])
         // From the audience both share X; tie keeps the original order.
         #expect(Self.names(FixtureOrder.viewerLeftToRight.apply(to: fx), fx) == ["back", "front"])
+    }
+}
+
+@Suite struct PlaybackEngineTests {
+    static let wash = BuiltInLibrary.movingWash
+    static func fixture(_ name: String) -> Fixture { Fixture(name: name, profile: wash) }
+
+    static func dim(_ v: Double) -> FixtureValues {
+        var x = FixtureValues()
+        x.values[.intensity] = v
+        return x
+    }
+
+    static func color(_ r: Double, _ g: Double, _ b: Double) -> FixtureValues {
+        var x = FixtureValues()
+        x.values[.red] = r
+        x.values[.green] = g
+        x.values[.blue] = b
+        return x
+    }
+
+    @Test func trackingCarriesEarlierValues() {
+        let f = Self.fixture("A")
+        var list = CueList(name: "L")
+        list.cues = [Cue(name: "1", values: [f.id: Self.dim(1)]), Cue(name: "2", values: [f.id: Self.color(1, 0, 0)])]
+        let tracked = list.tracked(upTo: 1, modes: [f.id: f.mode])[f.id]!
+        #expect(tracked.values[.intensity] == 1 && tracked.values[.red] == 1)
+        #expect(list.tracked(upTo: 0, modes: [f.id: f.mode])[f.id]!.values[.red] == nil)
+    }
+
+    @Test func presetsResolveByReference() {
+        let f = Self.fixture("A")
+        var preset = Preset(name: "Rojo", feature: .color, values: [f.id: Self.color(1, 0, 0)])
+        var v = FixtureValues()
+        v.presets[.color] = preset.id
+        v.values[.blue] = 0.5 // explicit value on top of the preset
+        #expect(v.resolved(fixtureID: f.id, mode: f.mode, presets: [preset.id: preset]).values[.red] == 1)
+        #expect(v.resolved(fixtureID: f.id, mode: f.mode, presets: [preset.id: preset]).values[.blue] == 0.5)
+        // Updating the preset changes everything that references it.
+        preset.values[f.id] = Self.color(0, 1, 0)
+        let after = v.resolved(fixtureID: f.id, mode: f.mode, presets: [preset.id: preset])
+        #expect(after.values[.red] == 0 && after.values[.green] == 1 && after.presets.isEmpty)
+    }
+
+    @Test func newerPresetReplacesExplicitFeatureValues() {
+        let f = Self.fixture("A")
+        var v = Self.color(1, 1, 1)
+        v.values[.intensity] = 1
+        var newer = FixtureValues()
+        newer.presets[.color] = UUID()
+        v.merge(newer, mode: f.mode)
+        #expect(v.values[.red] == nil && v.values[.intensity] == 1 && v.presets[.color] != nil)
+    }
+
+    @Test func captureTakesOnlyTheFeature() {
+        var f = Self.fixture("A")
+        f.state.pan = 40
+        f.state[.red] = 0.3
+        let position = FixtureValues.capture(f, feature: .position)
+        #expect(position.pan == 40 && position.values[.red] == nil)
+        #expect(FixtureValues.capture(f, feature: .color).values[.red] == 0.3)
+    }
+
+    @Test func featureTimingAndSpread() {
+        let a = Self.fixture("A"), b = Self.fixture("B")
+        let modes = [a.id: a.mode, b.id: b.mode]
+        var cue = Cue(name: "1", fade: 2, values: [a.id: Self.dim(1), b.id: Self.dim(1)], order: [a.id, b.id])
+        cue.spread = 2               // B starts 2 s after A
+        cue.featureTiming[.dimmer] = CueTiming(fade: 0, delay: 1)
+        var p = Playback(listID: UUID())
+        p.go(to: 0, cue: cue, target: cue.values, visible: [:], modes: modes, time: 0, priority: 1)
+        #expect(p.values(at: 0.5, modes: modes)[a.id]!.values[.intensity] == 0) // still in delay
+        #expect(p.values(at: 1.0, modes: modes)[a.id]!.values[.intensity] == 1) // snap (fade 0) after delay
+        #expect(p.values(at: 2.5, modes: modes)[b.id]!.values[.intensity] == 0) // spread
+        #expect(p.values(at: 3.0, modes: modes)[b.id]!.values[.intensity] == 1)
+        #expect(p.isFading(at: 2) && !p.isFading(at: 3.1))
+    }
+
+    @Test func ltpAttributesFadeFromWhatIsVisible() {
+        let a = Self.fixture("A")
+        let modes = [a.id: a.mode]
+        var shown = FixtureState()
+        shown[.red] = 0
+        let cue = Cue(name: "1", fade: 2, values: [a.id: Self.color(1, 0, 0)])
+        var p = Playback(listID: UUID())
+        p.go(to: 0, cue: cue, target: cue.values, visible: [a.id: shown], modes: modes, time: 0, priority: 1)
+        #expect(p.values(at: 1, modes: modes)[a.id]!.values[.red] == 0.5)
+    }
+
+    @Test func mixerDimmerIsHTPAndScaledByLevel() {
+        let a = Self.fixture("A")
+        let modes = [a.id: a.mode]
+        var one = Playback(listID: UUID()), two = Playback(listID: UUID())
+        one.go(to: 0, cue: Cue(name: "x", fade: 0), target: [a.id: Self.dim(0.8)], visible: [:], modes: modes, time: 0, priority: 1)
+        var red = Self.dim(0.5)
+        red.values[.red] = 1
+        two.go(to: 0, cue: Cue(name: "y", fade: 0), target: [a.id: red], visible: [:], modes: modes, time: 0, priority: 2)
+        var mixed = Mixer.mix([a], playbacks: [one, two], time: 1)[0]
+        #expect(mixed.state[.intensity] == 0.8)            // highest wins
+        one.level = 0.5
+        mixed = Mixer.mix([a], playbacks: [one, two], time: 1)[0]
+        #expect(mixed.state[.intensity] == 0.5)            // 0.8 × 0.5 = 0.4 < 0.5
+        #expect(mixed.state[.red] == 1)                    // LTP from the newer playback
+    }
+
+    @Test func goingBackFadesOutUntrackedDimmers() {
+        let a = Self.fixture("A"), b = Self.fixture("B")
+        let modes = [a.id: a.mode, b.id: b.mode]
+        var list = CueList(name: "L")
+        list.cues = [Cue(name: "1", fade: 0, values: [a.id: Self.dim(1)]), Cue(name: "2", fade: 0, values: [b.id: Self.dim(1)])]
+        var p = Playback(listID: list.id)
+        p.go(to: 1, cue: list.cues[1], target: list.tracked(upTo: 1, modes: modes), visible: [:], modes: modes, time: 0, priority: 1)
+        p.go(to: 0, cue: list.cues[0], target: list.tracked(upTo: 0, modes: modes), visible: [:], modes: modes, time: 1, priority: 2)
+        let now = p.values(at: 2, modes: modes)
+        #expect(now[a.id]!.values[.intensity] == 1 && now[b.id]!.values[.intensity] == 0)
+    }
+
+    @Test func followComesFromPlayback() {
+        var a = Fixture(name: "S", profile: BuiltInLibrary.movingSpot, position: Vec3(0, 5, 0))
+        a.follow = .none
+        let singer = Marker(name: "Cantante", hue: 0.5, spatial: SpatialSnapshot(center: Vec3(2, 0, 0)))
+        var v = FixtureValues()
+        v.follow = .marker(singer.id)
+        var p = Playback(listID: UUID())
+        p.go(to: 0, cue: Cue(name: "1", fade: 0), target: [a.id: v], visible: [:], modes: [a.id: a.mode], time: 0, priority: 1)
+        let mixed = Mixer.mix([a], playbacks: [p], time: 1)
+        let out = Composer.compose(base: mixed, programmer: Programmer(), phasers: [], markers: [singer.id: singer.spatial.center], time: 1)[0]
+        #expect(simd_distance(Spatial.beamDirection(of: out), simd_normalize(SIMD3(2, -5, 0))) < 1e-9)
+    }
+
+    @Test func legacyShowConverts() throws {
+        let id = UUID()
+        let json = """
+        {"target": {"x": 1, "y": 2, "z": 3}, "effect": "Círculo", "fixtures": [],
+         "cues": [
+           {"id": "\(UUID())", "name": "C1", "fadeTime": 3, "phasers": [],
+            "entries": [{"fixtureID": "\(id)", "followsTarget": true,
+                         "state": {"values": {"intensity": 0.5}, "pan": 10, "tilt": 0, "raw": {}}}],
+            "spatial": {"center": {"x": 0, "y": 0, "z": 0}, "effect": "Ninguno", "radius": 2, "speed": 0.2}},
+           {"id": "\(UUID())", "name": "P1", "fadeTime": 1, "entries": []}
+         ]}
+        """
+        let show = try JSONDecoder().decode(Show.self, from: Data(json.utf8))
+        #expect(show.markers.first?.id == Marker.mainID && show.markers[0].spatial.center == Vec3(1, 2, 3))
+        #expect(show.markers[0].spatial.effect == .circle)
+        #expect(show.cueLists.map(\.name) == ["Principal", "Presets antiguos"])
+        let cue = show.cueLists[0].cues[0]
+        #expect(cue.fade == 3 && cue.values[id]?.pan == 10 && cue.values[id]?.follow == .marker(Marker.mainID))
+        #expect(cue.markers[Marker.mainID] != nil)
+    }
+
+    @Test func newShowRoundTrips() throws {
+        var show = Show()
+        let f = Self.fixture("A")
+        show.fixtures = [f]
+        show.presets = [Preset(name: "Rojo", feature: .color, values: [f.id: Self.color(1, 0, 0)])]
+        var cue = Cue(name: "1", values: [f.id: Self.dim(1)])
+        cue.featureTiming[.color] = CueTiming(fade: 5)
+        show.cueLists[0].cues = [cue]
+        let back = try JSONDecoder().decode(Show.self, from: JSONEncoder().encode(show))
+        #expect(back.cueLists[0].cues[0].featureTiming[.color]?.fade == 5)
+        #expect(back.presets[0].values[f.id]?.values[.red] == 1)
+        #expect(back.fixtures[0].follow == Follow.none)
+    }
+}
+
+@Suite struct CommandLineTests {
+    @Test func selectionAndLevel() throws {
+        #expect(try CommandParser.parse("1 thru 4 at 50") == [.select([1, 2, 3, 4], add: false), .at(0.5, relative: false)])
+        #expect(try CommandParser.parse("fixture 4 thru 2 + 7 - 3 @ full")
+                == [.select([4, 2, 7], add: false), .at(1, relative: false)])
+        #expect(try CommandParser.parse("at -10") == [.at(-0.1, relative: true)])
+        #expect(try CommandParser.parse("+ 5") == [.select([5], add: true)])
+    }
+
+    @Test func spanishAliases() throws {
+        #expect(try CommandParser.parse("luminaria 1 hasta 3 en lleno") == [.select([1, 2, 3], add: false), .at(1, relative: false)])
+        #expect(try CommandParser.parse("grabar cue 2 lista 3") == [.storeCue(2, list: 3)])
+        #expect(try CommandParser.parse("grupo 2 seguir marcador 3") == [.selectGroup(2), .follow(marker: 3)])
+    }
+
+    @Test func presetsCuesAndPlayback() throws {
+        #expect(try CommandParser.parse("group 1 preset 4.2") == [.selectGroup(1), .applyPreset(feature: 4, number: 2)])
+        #expect(try CommandParser.parse("store preset 2") == [.storePreset(feature: 2, number: nil)])
+        #expect(try CommandParser.parse("store") == [.storeCue(nil, list: nil)])
+        #expect(try CommandParser.parse("goto cue 3 seq 2") == [.goto(cue: 3, list: 2)])
+        #expect(try CommandParser.parse("seq 2 go") == [.go(list: 2)])
+        #expect(try CommandParser.parse("off") == [.off(list: nil)])
+        #expect(try CommandParser.parse("delete preset 4.1") == [.deletePreset(feature: 4, number: 1)])
+        #expect(try CommandParser.parse("follow off") == [.follow(marker: 0)])
+    }
+
+    @Test func errors() {
+        #expect(throws: CommandError.self) { try CommandParser.parse("banana") }
+        #expect(throws: CommandError.self) { try CommandParser.parse("preset 9.1") }
+        #expect(throws: CommandError.self) { try CommandParser.parse("1 thru") }
     }
 }

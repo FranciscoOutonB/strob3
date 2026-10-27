@@ -207,7 +207,7 @@ private struct FaderBank: View {
                                              if p.pan == nil { p.pan = shown.state.pan }
                                              if p.tilt == nil { p.tilt = shown.state.tilt }
                                          }
-                                         p.followsTarget = false
+                                         p.follow = Follow.none
                                          set(&p, v * span - span / 2)
                                      })
         let degrees = binding.wrappedValue * span - span / 2
@@ -282,13 +282,22 @@ private struct InfoColumn: View {
             }
             .controlSize(.small)
             if first.profile.isMovingHead {
-                Toggle("Seguir objetivo", isOn: programBinding(controller, first, get: \.followsTarget, set: { p, follow in
-                    p.followsTarget = follow
-                    if follow { p.pan = nil; p.tilt = nil }
-                }))
+                Picker("Sigue", selection: Binding<UUID?>(
+                    get: { controller.programmedFixture(first.id)?.follow.markerID },
+                    set: { id in
+                        if let id { controller.followSelected(id) } else { controller.stopFollowingSelected() }
+                    })) {
+                    Text("Nada (fija)").tag(UUID?.none)
+                    ForEach(controller.show.markers) { m in Text(m.name).tag(Optional(m.id)) }
+                }
                 HStack(spacing: 4) {
-                    Button("Apuntar") { controller.aimSelected(at: controller.show.target) }
-                    Button("Home") { controller.program { p, _ in p.pan = 0; p.tilt = 0; p.followsTarget = false } }
+                    Button("Apuntar") {
+                        if let m = controller.activeMarker {
+                            controller.aimSelected(at: controller.markerPositions[m.id] ?? m.spatial.center)
+                        }
+                    }
+                    .help("Apunta una vez al marcador activo")
+                    Button("Home") { controller.program { p, _ in p.pan = 0; p.tilt = 0; p.follow = Follow.none } }
                 }
                 .controlSize(.small)
             }

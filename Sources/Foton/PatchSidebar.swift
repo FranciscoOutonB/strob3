@@ -14,8 +14,12 @@ struct PatchSidebar: View {
         Divider()
         List(selection: $controller.selection) {
             Section("Patch") {
-                ForEach(controller.show.fixtures) { f in
+                ForEach(Array(controller.show.fixtures.enumerated()), id: \.element.id) { number, f in
                     HStack {
+                        Text("\(number + 1)")
+                            .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+                            .frame(width: 18, alignment: .trailing)
+                            .help("Número para la línea de comandos")
                         Image(systemName: f.profile.isMovingHead ? "light.cylindrical.ceiling" : "light.recessed")
                             .foregroundStyle(f.followsTarget ? Color.accentColor : .secondary)
                         VStack(alignment: .leading, spacing: 1) {
@@ -42,7 +46,7 @@ struct PatchSidebar: View {
             }
         }
         .contextMenu(forSelectionType: UUID.self) { _ in
-            Button("Apuntar al objetivo") { controller.aimSelected(at: controller.show.target) }
+            Button("Seguir marcador activo") { controller.followSelected() }
             Button("Duplicar") { controller.duplicateSelected() }
             Divider()
             Button("Eliminar", role: .destructive) { controller.deleteSelected() }

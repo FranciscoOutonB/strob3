@@ -9,14 +9,37 @@ public enum PhaserAttribute: String, Codable, CaseIterable, Sendable {
     case zoom = "Zoom"
     case targetCircle = "Círculo en objetivo"
 
-    /// Range and unit of the phaser's `size` for this attribute (nil when size isn't used).
-    public var sizeRange: (range: ClosedRange<Double>, unit: String)? {
+    /// Allowed values for the phaser's low/high ends.
+    /// Dimmer is a factor of the current level: below 0% or above 100% the wave clips (shorter, punchier pulses).
+    /// Zoom and pan/tilt are offsets from the current value; the target circle is a radius; hue is the color wheel.
+    public var valueRange: ClosedRange<Double> {
         switch self {
-        // Above 100% the wave clips: dimmer pulses get shorter with longer gaps, zoom hits both ends.
-        case .dimmer, .zoom: (0...2, "%")
-        case .pan, .tilt: (0...180, "°")
-        case .targetCircle: (0...6, "m")
-        case .hue: nil
+        case .dimmer: -1...2
+        case .zoom: -1...1
+        case .pan, .tilt: -180...180
+        case .targetCircle: 0...6
+        case .hue: 0...1
+        }
+    }
+
+    /// Text for a low/high value.
+    public func format(_ value: Double) -> String {
+        switch self {
+        case .dimmer, .zoom: "\(Int((value * 100).rounded()))%"
+        case .pan, .tilt: "\(Int(value.rounded()))°"
+        case .targetCircle: "\(value.formatted(.number.precision(.fractionLength(1)))) m"
+        case .hue: "\(Int((value * 360).rounded()))°"
+        }
+    }
+
+    /// Low/high equivalent to a single "size" (the model before ranges existed).
+    func range(size: Double) -> (low: Double, high: Double) {
+        switch self {
+        case .dimmer: (1 - size, 1)
+        case .zoom: (-size / 2, size / 2)
+        case .pan, .tilt: (-size, size)
+        case .targetCircle: (size, size)
+        case .hue: (0, 1)
         }
     }
 
@@ -52,24 +75,28 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
     public var form: PhaserForm
     /// Cycles per second.
     public var speed: Double
-    /// Depth (dimmer/zoom 0…2, clipped above 1), amplitude in degrees (pan/tilt) or radius in meters (target circle).
-    public var size: Double
+    /// The wave goes from `low` (wave 0) to `high` (wave 1). See `PhaserAttribute.valueRange` for units.
+    public var low: Double
+    public var high: Double
     /// Phase spread from the first to the last fixture, in degrees. 0 = all together.
     public var spread: Double
     /// Mirrors the spread in N blocks (1 = no wings).
     public var wings: Int
     /// Flips the wave (1 − value); for the target circle it reverses the direction.
     public var invert = false
+    /// Marker the target circle goes around (main marker if nil).
+    public var marker: UUID?
     public var running: Bool
 
     public init(name: String, fixtureIDs: [UUID], attribute: PhaserAttribute, form: PhaserForm? = nil,
-                speed: Double? = nil, size: Double? = nil, spread: Double = 360, wings: Int = 1, running: Bool = true) {
+                speed: Double? = nil, size: Double? = nil, range: ClosedRange<Double>? = nil,
+                spread: Double = 360, wings: Int = 1, running: Bool = true) {
         self.name = name
         self.fixtureIDs = fixtureIDs
         self.attribute = attribute
         self.form = form ?? (attribute == .hue ? .rampUp : .sine)
         self.speed = speed ?? (attribute == .hue ? 0.15 : 0.4)
-        self.size = size ?? {
+        let size = size ?? {
             switch attribute {
             case .dimmer, .zoom: 1
             case .pan, .tilt: 30
@@ -77,13 +104,17 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
             case .hue: 1
             }
         }()
+        let r = range.map { ($0.lowerBound, $0.upperBound) } ?? attribute.range(size: size)
+        self.low = r.0
+        self.high = r.1
         self.spread = spread
         self.wings = wings
         self.running = running
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, fixtureIDs, attribute, form, speed, size, spread, wings, invert, running
+        case id, name, fixtureIDs, attribute, form, speed, low, high, spread, wings, invert, marker, running
+        case size // legacy single size
     }
 
     /// `invert` may be missing in shows saved before it existed.
@@ -95,11 +126,39 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
         attribute = try c.decode(PhaserAttribute.self, forKey: .attribute)
         form = try c.decode(PhaserForm.self, forKey: .form)
         speed = try c.decode(Double.self, forKey: .speed)
-        size = try c.decode(Double.self, forKey: .size)
+        if let low = try c.decodeIfPresent(Double.self, forKey: .low), let high = try c.decodeIfPresent(Double.self, forKey: .high) {
+            self.low = low
+            self.high = high
+        } else {
+            (low, high) = attribute.range(size: try c.decodeIfPresent(Double.self, forKey: .size) ?? 1)
+        }
         spread = try c.decode(Double.self, forKey: .spread)
         wings = try c.decode(Int.self, forKey: .wings)
         invert = try c.decodeIfPresent(Bool.self, forKey: .invert) ?? false
+        marker = try c.decodeIfPresent(UUID.self, forKey: .marker)
         running = try c.decode(Bool.self, forKey: .running)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(fixtureIDs, forKey: .fixtureIDs)
+        try c.encode(attribute, forKey: .attribute)
+        try c.encode(form, forKey: .form)
+        try c.encode(speed, forKey: .speed)
+        try c.encode(low, forKey: .low)
+        try c.encode(high, forKey: .high)
+        try c.encode(spread, forKey: .spread)
+        try c.encode(wings, forKey: .wings)
+        try c.encode(invert, forKey: .invert)
+        try c.encodeIfPresent(marker, forKey: .marker)
+        try c.encode(running, forKey: .running)
+    }
+
+    /// Value between `low` and `high` at `phase`.
+    public func value(_ phase: Double) -> Double {
+        low + (high - low) * wave(phase)
     }
 
     /// Wave value 0…1 at `phase`, after inversion.
@@ -128,14 +187,17 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
 public enum Composer {
     /// - Parameters:
     ///   - previous: last output, used so aiming picks pan/tilt solutions close to where heads already are.
-    public static func compose(base: [Fixture], programmer: Programmer, phasers: [Phaser], target: Vec3,
+    ///   - markers: current position of every marker.
+    public static func compose(base: [Fixture], programmer: Programmer, presets: [UUID: Preset] = [:],
+                               phasers: [Phaser], markers: [UUID: Vec3],
                                time: Double, previous: [UUID: FixtureState] = [:]) -> [Fixture] {
-        var output = base.map { programmer.applied(to: $0) }
+        var output = base.map { programmer.applied(to: $0, presets: presets) }
         var index: [UUID: Int] = [:]
         for (i, f) in output.enumerated() { index[f.id] = i }
 
-        for i in output.indices where output[i].followsTarget {
-            aim(&output[i], at: target, previous: previous[output[i].id])
+        for i in output.indices {
+            guard let id = output[i].follow.markerID, let point = markers[id] else { continue }
+            aim(&output[i], at: point, previous: previous[output[i].id])
         }
 
         for phaser in phasers where phaser.running {
@@ -143,7 +205,8 @@ public enum Composer {
             for (n, id) in members.enumerated() {
                 guard let i = index[id] else { continue }
                 let phase = phaser.phase(time: time, index: n, count: members.count)
-                apply(phaser, phase: phase, to: &output[i], target: target, previous: previous[id])
+                let center = markers[phaser.marker ?? Marker.mainID] ?? markers.values.first ?? .zero
+                apply(phaser, phase: phase, to: &output[i], target: center, previous: previous[id])
             }
         }
         return output
@@ -161,27 +224,29 @@ public enum Composer {
     }
 
     static func apply(_ p: Phaser, phase: Double, to f: inout Fixture, target: Vec3, previous: FixtureState?) {
-        let wave = p.wave(phase)
+        let v = p.value(phase)
         switch p.attribute {
         case .dimmer:
-            f.state[.intensity] = f.state[.intensity] * (1 - p.size + p.size * wave)
+            f.state[.intensity] = f.state[.intensity] * v
         case .zoom:
-            f.state[.zoom] = f.state[.zoom] + (wave - 0.5) * p.size
+            f.state[.zoom] = f.state[.zoom] + v
         case .pan:
             guard f.profile.isMovingHead else { return }
-            f.state.pan = clamp(f.state.pan + (wave - 0.5) * 2 * p.size, f.profile.panRange)
+            f.state.pan = clamp(f.state.pan + v, f.profile.panRange)
         case .tilt:
             guard f.profile.isMovingHead else { return }
-            f.state.tilt = clamp(f.state.tilt + (wave - 0.5) * 2 * p.size, f.profile.tiltRange)
+            f.state.tilt = clamp(f.state.tilt + v, f.profile.tiltRange)
         case .hue:
-            let (r, g, b) = hueToRGB(wave)
+            let (r, g, b) = hueToRGB(v)
             f.state[.red] = r
             f.state[.green] = g
             f.state[.blue] = b
         case .targetCircle:
             guard f.profile.isMovingHead else { return }
+            // The wave drives the radius (low = high gives a plain circle); the phase drives the angle.
             let angle = (p.invert ? -phase : phase) * 2 * .pi
-            let point = Vec3(target.simd + SIMD3(cos(angle), 0, sin(angle)) * p.size)
+            let radius = p.low + (p.high - p.low) * p.form.value(phase)
+            let point = Vec3(target.simd + SIMD3(cos(angle), 0, sin(angle)) * radius)
             aim(&f, at: point, previous: previous)
         }
     }

@@ -73,12 +73,19 @@ private struct PhaserCard: View {
                     ForEach(PhaserForm.allCases, id: \.self) { Text($0.rawValue) }
                 }
                 .labelsHidden()
-                .disabled(phaser.attribute == .targetCircle)
+
             }
             row("Velocidad", value: bind(\.speed), in: 0...2, text: "\(phaser.speed.formatted(.number.precision(.fractionLength(2)))) Hz")
-            if let size = phaser.attribute.sizeRange {
-                let shown = size.unit == "%" ? "\(Int((phaser.size * 100).rounded()))%" : "\(phaser.size.formatted(.number.precision(.fractionLength(0...1)))) \(size.unit)"
-                row("Tamaño", value: bind(\.size), in: size.range, text: shown)
+            let range = phaser.attribute.valueRange
+            row(phaser.attribute == .targetCircle ? "Radio mín" : "Desde", value: bind(\.low), in: range,
+                text: phaser.attribute.format(phaser.low))
+            row(phaser.attribute == .targetCircle ? "Radio máx" : "Hasta", value: bind(\.high), in: range,
+                text: phaser.attribute.format(phaser.high))
+            if phaser.attribute == .targetCircle {
+                Picker("Marcador", selection: Binding(get: { phaser.marker ?? Marker.mainID },
+                                                      set: { v in controller.updatePhaser(phaser.id) { $0.marker = v } })) {
+                    ForEach(controller.show.markers) { Text($0.name).tag($0.id) }
+                }
             }
             row("Spread", value: bind(\.spread), in: 0...720, text: "\(Int(phaser.spread))°")
             HStack {

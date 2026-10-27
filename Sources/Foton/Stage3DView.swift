@@ -37,7 +37,7 @@ struct Stage3DView: NSViewRepresentable {
         weak var view: SCNView?
         let scene = SCNScene()
         let camera = SCNNode()
-        private let target = SCNNode(geometry: SCNSphere(radius: 0.08))
+        private var markerNodes: [UUID: SCNNode] = [:]
         private var nodes: [UUID: FixtureNodes] = [:]
         private var timer: Timer?
 
@@ -93,8 +93,6 @@ struct Stage3DView: NSViewRepresentable {
             camera.look(at: SCNVector3(0, 2, 0))
             scene.rootNode.addChildNode(camera)
 
-            target.geometry?.firstMaterial?.emission.contents = NSColor.orange
-            scene.rootNode.addChildNode(target)
         }
 
         private func makeNodes(for f: Fixture) -> FixtureNodes {
@@ -157,7 +155,24 @@ struct Stage3DView: NSViewRepresentable {
             }
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
-            target.position = SCNVector3(show.target.x, show.target.y, show.target.z)
+            for marker in show.markers {
+                let node = markerNodes[marker.id] ?? {
+                    let n = SCNNode(geometry: SCNSphere(radius: 0.08))
+                    n.name = nil
+                    scene.rootNode.addChildNode(n)
+                    markerNodes[marker.id] = n
+                    return n
+                }()
+                node.geometry?.firstMaterial?.emission.contents = NSColor(hue: marker.hue, saturation: 0.9, brightness: 1, alpha: 1)
+                node.scale = marker.id == controller.activeMarkerID ? SCNVector3(1.6, 1.6, 1.6) : SCNVector3(1, 1, 1)
+                let p = controller.markerPositions[marker.id] ?? marker.spatial.center
+                node.position = SCNVector3(p.x, p.y, p.z)
+            }
+            let markerIDs = Set(show.markers.map(\.id))
+            for (id, node) in markerNodes where !markerIDs.contains(id) {
+                node.removeFromParentNode()
+                markerNodes[id] = nil
+            }
 
             for f in fixtures {
                 let n = nodes[f.id] ?? makeNodes(for: f)
@@ -207,13 +222,12 @@ struct Stage3DView: NSViewRepresentable {
                     return
                 }
             }
-            // Clicking the floor with ⌥ moves the spatial target there.
-            if NSEvent.modifierFlags.contains(.option), let floor = hits.first(where: { $0.node.geometry is SCNFloor || $0.node.geometry is SCNBox }) {
-                var t = controller.show.target
-                t.x = Double(floor.worldCoordinates.x)
-                t.z = Double(floor.worldCoordinates.z)
-                controller.setTarget(t)
-                controller.aimSelected(at: t)
+            // Clicking the floor with ⌥ moves the active marker there.
+            if NSEvent.modifierFlags.contains(.option), let floor = hits.first(where: { $0.node.geometry is SCNFloor || $0.node.geometry is SCNBox }),
+               var center = controller.activeMarker?.spatial.center {
+                center.x = Double(floor.worldCoordinates.x)
+                center.z = Double(floor.worldCoordinates.z)
+                controller.setMarkerCenter(controller.activeMarkerID, center)
             }
         }
     }
