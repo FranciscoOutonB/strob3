@@ -1,0 +1,143 @@
+import FotonCore
+import SwiftUI
+
+struct PatchSidebar: View {
+    @Environment(ShowController.self) private var controller
+    @State private var showAdd = false
+
+    var body: some View {
+        @Bindable var controller = controller
+        let conflicts = controller.show.addressConflicts()
+        List(selection: $controller.selection) {
+            Section("Patch") {
+                ForEach(controller.show.fixtures) { f in
+                    HStack {
+                        Image(systemName: f.profile.isMovingHead ? "light.cylindrical.ceiling" : "light.recessed")
+                            .foregroundStyle(f.followsTarget ? Color.accentColor : .secondary)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(f.name)
+                            Text("\(f.profile.name) · \(f.mode.name)")
+                                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        Spacer()
+                        Text("\(f.universe).\(f.address)")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(conflicts.contains(f.id) ? .red : .secondary)
+                            .help(conflicts.contains(f.id) ? "Direcciones solapadas con otra luminaria" : "Universo.dirección")
+                    }
+                    .tag(f.id)
+                }
+                .onDelete { controller.show.fixtures.remove(atOffsets: $0) }
+            }
+        }
+        .contextMenu(forSelectionType: UUID.self) { _ in
+            Button("Apuntar al objetivo") { controller.aimSelected(at: controller.show.target) }
+            Button("Duplicar") { controller.duplicateSelected() }
+            Divider()
+            Button("Eliminar", role: .destructive) { controller.deleteSelected() }
+        }
+        .onDeleteCommand { controller.deleteSelected() }
+        .safeAreaInset(edge: .bottom) {
+            HStack {
+                Button { showAdd = true } label: { Label("Añadir", systemImage: "plus") }
+                Button { controller.importLibrary() } label: { Label("Librería", systemImage: "square.and.arrow.down") }
+                    .help("Importar perfiles de Open Fixture Library")
+                Spacer()
+                Text("\(controller.show.fixtures.count)").foregroundStyle(.secondary)
+            }
+            .buttonStyle(.borderless)
+            .padding(8)
+            .background(.bar)
+        }
+        .sheet(isPresented: $showAdd) { AddFixtureSheet() }
+    }
+}
+
+struct AddFixtureSheet: View {
+    @Environment(ShowController.self) private var controller
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+    @State private var profileID: String?
+    @State private var modeIndex = 0
+    @State private var count = 1
+    @State private var universe = 1
+    @State private var autoAddress = true
+    @State private var address = 1
+    @State private var spacing = 1.0
+    @State private var height = 5.0
+
+    private var profiles: [FixtureProfile] {
+        let all = controller.allProfiles
+        guard !search.isEmpty else { return all }
+        return all.filter { "\($0.manufacturer) \($0.name)".localizedCaseInsensitiveContains(search) }
+    }
+
+    private var profile: FixtureProfile? { controller.allProfiles.first { $0.id == profileID } }
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                TextField("Buscar", text: $search).textFieldStyle(.roundedBorder).padding(8)
+                List(selection: $profileID) {
+                    ForEach(Dictionary(grouping: profiles, by: \.manufacturer).sorted(by: { $0.key < $1.key }), id: \.key) { group in
+                        Section(group.key) {
+                            ForEach(group.value) { p in
+                                Text(p.name).tag(p.id).contextMenu {
+                                    Button("Exportar perfil…") { controller.exportProfile(p) }
+                                }
+                            }
+                        }
+                    }
+                }
+                Button("Importar librería…") { controller.importLibrary() }.padding(8)
+            }
+            .frame(minWidth: 240)
+
+            Form {
+                if let profile {
+                    Section(profile.name) {
+                        Picker("Modo", selection: $modeIndex) {
+                            ForEach(profile.modes.indices, id: \.self) { i in
+                                Text("\(profile.modes[i].name) (\(profile.modes[i].channels.count) ch)").tag(i)
+                            }
+                        }
+                        LabeledContent("Pan / Tilt", value: profile.isMovingHead ? "\(Int(profile.panRange))° / \(Int(profile.tiltRange))°" : "Fija")
+                    }
+                    Section("Patch") {
+                        Stepper("Cantidad: \(count)", value: $count, in: 1...64)
+                        Stepper("Universo: \(universe)", value: $universe, in: 1...32768)
+                        Toggle("Dirección automática", isOn: $autoAddress)
+                        if !autoAddress {
+                            Stepper("Dirección inicial: \(address)", value: $address, in: 1...512)
+                        }
+                    }
+                    Section("Posición") {
+                        LabeledContent("Separación (m)") { TextField("", value: $spacing, format: .number).frame(width: 60) }
+                        LabeledContent("Altura (m)") { TextField("", value: $height, format: .number).frame(width: 60) }
+                        Text("Altura < 0.5 m las coloca en el piso apuntando hacia arriba.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                } else {
+                    Text("Elige un perfil de la librería").foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .frame(minWidth: 320)
+        }
+        .frame(width: 720, height: 480)
+        .onChange(of: profileID) { modeIndex = 0 }
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Añadir") {
+                    guard let profile else { return }
+                    controller.addFixtures(profile: profile, modeIndex: modeIndex, count: count, universe: universe,
+                                           startAddress: autoAddress ? nil : address, namePrefix: profile.name,
+                                           spacing: spacing, height: height)
+                    dismiss()
+                }
+                .disabled(profile == nil)
+            }
+        }
+    }
+}

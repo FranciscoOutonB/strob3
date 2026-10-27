@@ -1,0 +1,185 @@
+import Foundation
+import Testing
+import simd
+@testable import FotonCore
+
+@Suite struct RendererTests {
+    @Test func movingHeadCenterAndSixteenBit() {
+        var f = Fixture(name: "Spot", profile: BuiltInLibrary.movingSpot, address: 10)
+        f.state[.intensity] = 1
+        let frame = DMXRenderer.render([f])[1]!
+        // Pan/tilt centered → 0x80 0x00 coarse/fine (≈ half of 16-bit range)
+        #expect(frame[9] == 0x80)
+        #expect(frame[11] == 0x80)
+        #expect(frame[14] == 255) // dimmer
+        #expect(frame[15] == 255) // shutter default open
+    }
+
+    @Test func virtualDimmerScalesRGB() {
+        var f = Fixture(name: "Par", profile: BuiltInLibrary.rgbPar)
+        f.state[.intensity] = 0.5
+        f.state[.red] = 1
+        f.state[.green] = 0
+        let frame = DMXRenderer.render([f])[1]!
+        #expect(frame[0] == 127 || frame[0] == 128)
+        #expect(frame[1] == 0)
+    }
+
+    @Test func blackoutZerosIntensity() {
+        var f = Fixture(name: "Dim", profile: BuiltInLibrary.dimmer)
+        f.state[.intensity] = 1
+        #expect(DMXRenderer.render([f], blackout: true)[1]![0] == 0)
+    }
+}
+
+@Suite struct SpatialTests {
+    @Test func aimStraightDown() {
+        var f = Fixture(name: "Spot", profile: BuiltInLibrary.movingSpot, position: Vec3(0, 5, 0))
+        f.state.pan = 30
+        let aim = Spatial.aim(f, at: Vec3(0, 0, 0))!
+        #expect(abs(aim.tilt) < 1e-6)
+        #expect(aim.pan == 30) // keeps current pan when pointing straight down
+    }
+
+    @Test func aimRoundTrip() {
+        let f = Fixture(name: "Spot", profile: BuiltInLibrary.movingSpot, position: Vec3(1, 6, -2), rotation: Vec3(0, 35, 0))
+        for target in [Vec3(3, 0, 2), Vec3(-4, 1, 0), Vec3(1, 0, -5), Vec3(0, 3, 4)] {
+            var aimed = f
+            let aim = Spatial.aim(f, at: target)!
+            aimed.state.pan = aim.pan
+            aimed.state.tilt = aim.tilt
+            let dir = Spatial.beamDirection(of: aimed)
+            let expected = simd_normalize(target.simd - f.position.simd)
+            #expect(simd_distance(dir, expected) < 1e-9)
+            #expect(abs(aim.pan) <= 270 && abs(aim.tilt) <= 135)
+        }
+    }
+
+    @Test func floorStandingFixtureAimsUp() {
+        let f = Fixture(name: "Spot", profile: BuiltInLibrary.movingSpot, position: Vec3(0, 0, 0), rotation: Vec3(0, 0, 180))
+        let aim = Spatial.aim(f, at: Vec3(0, 8, 0))!
+        #expect(abs(aim.tilt) < 1e-6)
+    }
+}
+
+@Suite struct PacketTests {
+    @Test func artDmxHeader() {
+        let p = DMXPacket.artDmx(universe: 0x0123, sequence: 7, data: [UInt8](repeating: 1, count: 512))
+        #expect(Array(p[0..<8]) == Array("Art-Net".utf8) + [0])
+        #expect(p[8] == 0x00 && p[9] == 0x50)
+        #expect(p[14] == 0x23 && p[15] == 0x01)
+        #expect(p[16] == 0x02 && p[17] == 0x00)
+        #expect(p.count == 18 + 512)
+    }
+
+    @Test func sacnLayout() {
+        let p = DMXPacket.sacn(universe: 3, sequence: 1, priority: 100, cid: [UInt8](repeating: 9, count: 16),
+                               sourceName: "Foton", data: [UInt8](repeating: 5, count: 512))
+        #expect(p.count == 638)
+        #expect(p[113] == 0 && p[114] == 3) // universe
+        #expect(p[125] == 0)                // start code
+        #expect(p[126] == 5)
+        #expect(DMXPacket.sacnMulticastAddress(universe: 300) == "239.255.1.44")
+    }
+}
+
+@Suite struct LibraryTests {
+    static let oflJSON = """
+    {
+      "name": "Test Beam",
+      "physical": { "focus": { "panMax": 540, "tiltMax": 270 }, "lens": { "degreesMinMax": [4, 4] } },
+      "wheels": { "Gobo Wheel": { "slots": [ { "type": "Open" }, { "type": "Gobo", "name": "Dots" } ] } },
+      "availableChannels": {
+        "Pan": { "fineChannelAliases": ["Pan fine"], "capability": { "type": "Pan", "angleStart": "0deg", "angleEnd": "540deg" } },
+        "Tilt": { "capability": { "type": "Tilt", "angleStart": "0deg", "angleEnd": "270deg" } },
+        "Dimmer": { "capability": { "type": "Intensity" } },
+        "Shutter": { "capabilities": [
+          { "dmxRange": [0, 9], "type": "ShutterStrobe", "shutterEffect": "Closed" },
+          { "dmxRange": [10, 255], "type": "ShutterStrobe", "shutterEffect": "Open" } ] },
+        "Gobo Wheel": { "capabilities": [
+          { "dmxRange": [0, 127], "type": "WheelSlot", "slotNumber": 1 },
+          { "dmxRange": [128, 255], "type": "WheelSlot", "slotNumber": 2 } ] },
+        "Red": { "capability": { "type": "ColorIntensity", "color": "Red" } }
+      },
+      "modes": [
+        { "name": "Basic", "channels": ["Pan", "Pan fine", "Tilt", "Dimmer", "Shutter", "Gobo Wheel", null, "Red"] },
+        { "name": "Matrix", "channels": ["Dimmer", { "insert": "matrixChannels" }] }
+      ]
+    }
+    """
+
+    @Test func parsesOFL() throws {
+        let p = try OFLImporter.parse(data: Data(Self.oflJSON.utf8), manufacturerHint: "Acme")
+        #expect(p.manufacturer == "Acme")
+        #expect(p.panRange == 540 && p.tiltRange == 270)
+        #expect(p.modes.count == 1) // matrix mode skipped
+        let ch = p.modes[0].channels
+        #expect(ch.map(\.kind) == [.pan, .pan, .tilt, .intensity, .shutter, .gobo, .generic, .red])
+        #expect(ch[1].fineLevel == 1)
+        #expect(ch[4].defaultValue == 10)
+        #expect(ch[5].ranges.map(\.label) == ["Open", "Dots"])
+    }
+
+    @Test func nextFreeAddress() {
+        var show = Show()
+        show.fixtures = [Fixture(name: "A", profile: BuiltInLibrary.movingSpot, address: 1)]
+        #expect(show.nextFreeAddress(universe: 1, footprint: 3) == 17)
+        #expect(show.nextFreeAddress(universe: 2, footprint: 3) == 1)
+        show.fixtures.append(Fixture(name: "B", profile: BuiltInLibrary.rgbPar, address: 16))
+        #expect(show.addressConflicts().count == 2)
+    }
+
+    @Test func showRoundTrip() throws {
+        var show = Show()
+        show.fixtures = [Fixture(name: "A", profile: BuiltInLibrary.movingWash)]
+        show.fixtures[0].state[.red] = 0.25
+        let data = try JSONEncoder().encode(show)
+        let back = try JSONDecoder().decode(Show.self, from: data)
+        #expect(back.fixtures[0].state[.red] == 0.25)
+    }
+}
+
+@Suite struct CueTests {
+    @Test func stateInterpolation() {
+        var a = FixtureState(), b = FixtureState()
+        a[.intensity] = 0; b[.intensity] = 1
+        a.pan = -90; b.pan = 90
+        b.raw["Gobo"] = 32
+        let mid = a.interpolated(to: b, 0.5)
+        #expect(mid[.intensity] == 0.5)
+        #expect(mid.pan == 0)
+        #expect(mid.raw["Gobo"] == 32)          // raw snaps at fade start
+        #expect(a.interpolated(to: b, 0).raw["Gobo"] == nil)
+    }
+
+    @Test func fadeOnlyTouchesRecordedFixtures() {
+        var fixtures = [Fixture(name: "A", profile: BuiltInLibrary.movingWash),
+                        Fixture(name: "B", profile: BuiltInLibrary.movingWash)]
+        fixtures[0].state[.intensity] = 1
+        fixtures[1].state[.intensity] = 1
+        let preset = Cue.record(name: "P", fadeTime: 2, fixtures: fixtures, only: [fixtures[0].id], spatial: nil)
+        fixtures[0].state[.intensity] = 0
+        fixtures[1].state[.intensity] = 0.3
+        let spatial = SpatialSnapshot(center: .zero, effect: .none, radius: 1, speed: 1)
+        let fade = CueFade(cue: preset, fixtures: fixtures, spatial: spatial)
+        #expect(fade.progress(elapsed: 1) == 0.5)
+        #expect(fade.apply(progress: 0.5, to: &fixtures) == nil)
+        #expect(fixtures[0].state[.intensity] == 0.5)
+        #expect(fixtures[1].state[.intensity] == 0.3)
+        #expect(preset.isPreset)
+    }
+
+    @Test func spatialFade() {
+        let a = SpatialSnapshot(center: Vec3(0, 0, 0), effect: .none, radius: 1, speed: 0.1)
+        let b = SpatialSnapshot(center: Vec3(4, 2, 0), effect: .circle, radius: 3, speed: 0.3)
+        let mid = a.interpolated(to: b, 0.5)
+        #expect(mid.center == Vec3(2, 1, 0))
+        #expect(mid.effect == .circle && mid.radius == 2)
+    }
+
+    @Test func oldShowFilesStillDecode() throws {
+        let json = #"{"fixtures": [], "stageWidth": 20}"#
+        let show = try JSONDecoder().decode(Show.self, from: Data(json.utf8))
+        #expect(show.stageWidth == 20 && show.cues.isEmpty)
+    }
+}
