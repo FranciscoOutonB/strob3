@@ -12,7 +12,8 @@ public enum PhaserAttribute: String, Codable, CaseIterable, Sendable {
     /// Range and unit of the phaser's `size` for this attribute (nil when size isn't used).
     public var sizeRange: (range: ClosedRange<Double>, unit: String)? {
         switch self {
-        case .dimmer, .zoom: (0...1, "%")
+        // Above 100% the wave clips: dimmer pulses get shorter with longer gaps, zoom hits both ends.
+        case .dimmer, .zoom: (0...2, "%")
         case .pan, .tilt: (0...180, "°")
         case .targetCircle: (0...6, "m")
         case .hue: nil
@@ -51,7 +52,7 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
     public var form: PhaserForm
     /// Cycles per second.
     public var speed: Double
-    /// Depth (dimmer/zoom 0…1), amplitude in degrees (pan/tilt) or radius in meters (target circle).
+    /// Depth (dimmer/zoom 0…2, clipped above 1), amplitude in degrees (pan/tilt) or radius in meters (target circle).
     public var size: Double
     /// Phase spread from the first to the last fixture, in degrees. 0 = all together.
     public var spread: Double

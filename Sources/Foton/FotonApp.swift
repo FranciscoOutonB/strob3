@@ -46,6 +46,7 @@ struct FotonApp: App {
                     .keyboardShortcut("a", modifiers: [.command, .shift])
                 Button("Guardar grupo con la selección") { controller.storeGroup() }
                     .keyboardShortcut("g", modifiers: [.command, .option])
+                OrderMenu(action: controller.orderSelection) { Text("Ordenar selección") }
                 Button("Apuntar al objetivo") { controller.aimSelected(at: controller.show.target) }
                     .keyboardShortcut("t")
                 Divider()

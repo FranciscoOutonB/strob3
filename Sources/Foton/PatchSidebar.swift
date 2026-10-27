@@ -195,6 +195,7 @@ struct GroupPool: View {
                         }
                         Button("Actualizar con la selección") { controller.updateGroup(group.id) }
                             .disabled(controller.selection.isEmpty)
+                        OrderMenu(action: { controller.orderGroup(group.id, $0) }) { Text("Ordenar") }
                         Divider()
                         Button("Eliminar", role: .destructive) { controller.deleteGroup(group.id) }
                     }

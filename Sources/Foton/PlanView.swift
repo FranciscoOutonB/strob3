@@ -94,7 +94,8 @@ struct PlanView: View {
         ctx.stroke(cross, with: .color(.orange), lineWidth: 2)
         ctx.stroke(Path(ellipseIn: CGRect(x: t.x - 6, y: t.y - 6, width: 12, height: 12)), with: .color(.orange), lineWidth: 1.5)
 
-        // Fixtures
+        // Fixtures, with their selection order (what phasers use for spread)
+        let order = Dictionary(uniqueKeysWithValues: controller.selectionOrder.enumerated().map { ($1, $0 + 1) })
         for f in live {
             let p = map.point(f.position.x, f.position.z)
             let selected = controller.selection.contains(f.id)
@@ -104,6 +105,10 @@ struct PlanView: View {
             ctx.fill(shape, with: .color(beamColor(f).opacity(0.25 + 0.75 * f.state[.intensity])))
             ctx.stroke(shape, with: .color(selected ? .accentColor : .primary.opacity(0.6)), lineWidth: selected ? 2.5 : 1)
             ctx.draw(Text(f.name).font(.caption2).foregroundStyle(.secondary), at: CGPoint(x: p.x, y: p.y + r + 8))
+            if order.count > 1, let n = order[f.id] {
+                ctx.draw(Text("\(n)").font(.caption.bold()).foregroundStyle(Color.accentColor),
+                         at: CGPoint(x: p.x + r + 7, y: p.y - r - 5))
+            }
         }
     }
 

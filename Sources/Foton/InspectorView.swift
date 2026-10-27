@@ -345,6 +345,13 @@ private struct PlacementSection: View {
                 Button("Colgada") { controller.updateSelected { $0.rotation = .zero } }
                 Button("En piso") { controller.updateSelected { $0.rotation = Vec3(0, 0, 180) } }
             }
+            if first.profile.isMovingHead {
+                HStack {
+                    Toggle("Invertir pan", isOn: selectedBinding(controller, first, get: \.invertPan, set: { $0.invertPan = $1 }))
+                    Toggle("Invertir tilt", isOn: selectedBinding(controller, first, get: \.invertTilt, set: { $0.invertTilt = $1 }))
+                }
+                .help("Invierte solo la salida DMX, para equipos montados o direccionados al revés")
+            }
         }
     }
 

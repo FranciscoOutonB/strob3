@@ -42,6 +42,9 @@ final class ShowController {
     /// What goes out: playback → programmer → aiming → phasers. Recomputed every engine frame.
     @ObservationIgnored private(set) var outputFixtures: [Fixture] = []
     @ObservationIgnored private var lastStructureRevision = 0
+    /// Last camera of the 3D view, for "as seen from the viewer" ordering. Starts at the default camera.
+    @ObservationIgnored var viewer = ViewerFrame.looking(from: SIMD3(0, 6, 16), at: SIMD3(0, 2, 0))
+
     /// `outputFixtures` for SwiftUI views that animate.
     var liveFixtures: [Fixture] {
         _ = liveRevision
@@ -281,6 +284,27 @@ final class ShowController {
         if let ids { programmerStorage.clear(ids) } else { programmerStorage.clear() }
         structureRevision &+= 1
         return storage.fixtures
+    }
+
+    // MARK: - Ordering
+
+    /// Reorders the current selection spatially (drives phaser spread and new groups).
+    func orderSelection(_ order: FixtureOrder) {
+        let fixtures = selectedFixtures
+        guard fixtures.count > 1 else { return }
+        selectionOrder = order.apply(to: fixtures, viewer: viewer)
+    }
+
+    func orderPhaser(_ id: UUID, _ order: FixtureOrder) {
+        guard let phaser = show.phasers.first(where: { $0.id == id }) else { return }
+        let fixtures = phaser.fixtureIDs.compactMap { fid in storage.fixtures.first { $0.id == fid } }
+        updatePhaser(id) { $0.fixtureIDs = order.apply(to: fixtures, viewer: viewer) }
+    }
+
+    func orderGroup(_ id: UUID, _ order: FixtureOrder) {
+        guard let i = show.groups.firstIndex(where: { $0.id == id }) else { return }
+        let fixtures = show.groups[i].fixtureIDs.compactMap { fid in storage.fixtures.first { $0.id == fid } }
+        show.groups[i].fixtureIDs = order.apply(to: fixtures, viewer: viewer)
     }
 
     // MARK: - Groups

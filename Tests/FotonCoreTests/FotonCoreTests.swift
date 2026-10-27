@@ -252,6 +252,19 @@ import simd
         #expect(off.state[.intensity] == 0)
     }
 
+    @Test func sizeAboveFullClipsDimmer() {
+        var f = Fixture(name: "D", profile: BuiltInLibrary.dimmer)
+        f.state[.intensity] = 1
+        let p = Phaser(name: "P", fixtureIDs: [f.id], attribute: .dimmer, form: .triangle, speed: 1, size: 2)
+        func level(_ t: Double) -> Double {
+            Composer.compose(base: [f], programmer: Programmer(), phasers: [p], target: .zero, time: t)[0].state[.intensity]
+        }
+        #expect(level(0.25) == 0)      // triangle at 0.5 → off at 200% (would be 50% at 100%)
+        #expect(level(0.5) == 1)       // peak still reaches full
+        #expect(level(0.375) == 0.5)   // steeper ramp
+        #expect(level(0.1) == 0)       // clipped, never negative
+    }
+
     @Test func invertFlipsTheWave() {
         var f = Fixture(name: "D", profile: BuiltInLibrary.dimmer)
         f.state[.intensity] = 1
@@ -302,5 +315,62 @@ import simd
         json["phasers"] = nil
         let back = try JSONDecoder().decode(Cue.self, from: JSONSerialization.data(withJSONObject: json))
         #expect(back.phasers == nil)
+    }
+}
+
+@Suite struct OrderAndInvertTests {
+    static func fixtures(_ positions: [(String, Vec3)]) -> [Fixture] {
+        positions.map { Fixture(name: $0.0, profile: BuiltInLibrary.movingSpot, position: $0.1) }
+    }
+
+    static func names(_ ids: [UUID], _ fixtures: [Fixture]) -> [String] {
+        ids.map { id in fixtures.first { $0.id == id }!.name }
+    }
+
+    @Test func invertPanTiltFlipsOnlyDMX() {
+        var f = Fixture(name: "S", profile: BuiltInLibrary.movingSpot)
+        f.state.pan = 135    // 3/4 of the 540° range
+        f.state.tilt = -67.5 // 1/4 of the 270° range
+        var frame = DMXRenderer.render([f])[1]!
+        #expect(frame[0] == 191 && frame[2] == 64)
+        f.invertPan = true
+        f.invertTilt = true
+        frame = DMXRenderer.render([f])[1]!
+        #expect(frame[0] == 64 && frame[2] == 191)
+        #expect(Spatial.beamDirection(of: f) == Spatial.localDirection(pan: 135, tilt: -67.5)) // model unchanged
+    }
+
+    @Test func oldFixturesDecodeWithoutInvert() throws {
+        let f = Fixture(name: "S", profile: BuiltInLibrary.movingSpot)
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(f)) as! [String: Any]
+        json["invertPan"] = nil
+        json["invertTilt"] = nil
+        let back = try JSONDecoder().decode(Fixture.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(!back.invertPan && !back.invertTilt && back.id == f.id)
+    }
+
+    @Test func positionalOrders() {
+        let fx = Self.fixtures([("C", Vec3(0, 6, 0)), ("R", Vec3(3, 6, 0)), ("L", Vec3(-3, 6, 0)), ("F", Vec3(0, 0, 3))])
+        #expect(Self.names(FixtureOrder.leftToRight.apply(to: fx), fx) == ["L", "C", "F", "R"]) // C and F tie on X: keep order
+        #expect(Self.names(FixtureOrder.frontToBack.apply(to: fx), fx).first == "F")
+        #expect(Self.names(FixtureOrder.bottomToTop.apply(to: fx), fx).first == "F")
+        #expect(Self.names(FixtureOrder.reversed.apply(to: fx), fx) == ["F", "L", "R", "C"])
+    }
+
+    @Test func clockwiseStartsUpstage() {
+        let fx = Self.fixtures([("left", Vec3(-2, 5, 0)), ("front", Vec3(0, 5, 2)), ("back", Vec3(0, 5, -2)), ("right", Vec3(2, 5, 0))])
+        #expect(Self.names(FixtureOrder.clockwise.apply(to: fx), fx) == ["back", "right", "front", "left"])
+        let withMid = fx + Self.fixtures([("mid", Vec3(0, 5, 0))])
+        #expect(Self.names(FixtureOrder.centerOut.apply(to: withMid), withMid).first == "mid")
+        #expect(Self.names(FixtureOrder.outsideIn.apply(to: withMid), withMid).last == "mid")
+    }
+
+    @Test func viewerFromTheSide() {
+        let fx = Self.fixtures([("back", Vec3(0, 5, -2)), ("front", Vec3(0, 5, 2))])
+        let side = ViewerFrame.looking(from: SIMD3(20, 5, 0), at: SIMD3(0, 5, 0))
+        // From stage right looking across the stage, downstage is on the viewer's left.
+        #expect(Self.names(FixtureOrder.viewerLeftToRight.apply(to: fx, viewer: side), fx) == ["front", "back"])
+        // From the audience both share X; tie keeps the original order.
+        #expect(Self.names(FixtureOrder.viewerLeftToRight.apply(to: fx), fx) == ["back", "front"])
     }
 }

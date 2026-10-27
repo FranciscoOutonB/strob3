@@ -21,6 +21,12 @@ struct PhaserPanel: View {
                 .fixedSize()
                 .disabled(controller.selection.isEmpty)
                 .help("Crea un phaser con la selección, en el orden en que la elegiste")
+                OrderMenu(action: controller.orderSelection) {
+                    Label("Ordenar selección", systemImage: "arrow.up.arrow.down")
+                }
+                .fixedSize()
+                .disabled(controller.selection.count < 2)
+                .help("Cambia el orden de la selección según la posición; el orden define el desfase")
                 Button("Parar todo") { controller.stopAllPhasers() }
                     .disabled(!controller.show.phasers.contains(where: \.running))
                 Spacer(minLength: 0)
@@ -89,6 +95,9 @@ private struct PhaserCard: View {
                 Button("Seleccionar") {
                     controller.selection = Set(phaser.fixtureIDs)
                 }
+                OrderMenu(action: { controller.orderPhaser(phaser.id, $0) }) { Text("Orden") }
+                    .fixedSize()
+                    .help("Reordena las luminarias de este phaser según su posición")
                 Spacer()
                 Button(role: .destructive) { controller.deletePhaser(phaser.id) } label: { Image(systemName: "trash") }
                     .buttonStyle(.borderless)

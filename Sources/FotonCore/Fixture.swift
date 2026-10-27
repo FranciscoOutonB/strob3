@@ -55,6 +55,10 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
     /// When true the fixture continuously aims at the show's spatial target.
     public var followsTarget = false
     public var state = FixtureState()
+    /// Reverse the pan/tilt DMX direction (fixture mounted or addressed the other way).
+    /// The spatial model stays the same; only the DMX output is flipped.
+    public var invertPan = false
+    public var invertTilt = false
 
     public init(name: String, profile: FixtureProfile, modeIndex: Int = 0, universe: Int = 1, address: Int = 1,
                 position: Vec3 = .zero, rotation: Vec3 = .zero) {
@@ -65,6 +69,27 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
         self.address = address
         self.position = position
         self.rotation = rotation
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, profile, modeIndex, universe, address, position, rotation, followsTarget, state, invertPan, invertTilt
+    }
+
+    /// Newer fields are optional so older show files keep opening.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(UUID.self, forKey: .id)
+        name = try c.decode(String.self, forKey: .name)
+        profile = try c.decode(FixtureProfile.self, forKey: .profile)
+        modeIndex = try c.decode(Int.self, forKey: .modeIndex)
+        universe = try c.decode(Int.self, forKey: .universe)
+        address = try c.decode(Int.self, forKey: .address)
+        position = try c.decode(Vec3.self, forKey: .position)
+        rotation = try c.decode(Vec3.self, forKey: .rotation)
+        followsTarget = try c.decodeIfPresent(Bool.self, forKey: .followsTarget) ?? false
+        state = try c.decodeIfPresent(FixtureState.self, forKey: .state) ?? FixtureState()
+        invertPan = try c.decodeIfPresent(Bool.self, forKey: .invertPan) ?? false
+        invertTilt = try c.decodeIfPresent(Bool.self, forKey: .invertTilt) ?? false
     }
 
     public var mode: FixtureMode { profile.modes[modeIndex] }

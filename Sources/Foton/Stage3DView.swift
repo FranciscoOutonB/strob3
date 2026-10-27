@@ -20,6 +20,7 @@ struct Stage3DView: NSViewRepresentable {
         view.pointOfView = context.coordinator.camera
         let click = NSClickGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.clicked(_:)))
         view.addGestureRecognizer(click)
+        context.coordinator.view = view
         context.coordinator.start()
         return view
     }
@@ -33,6 +34,7 @@ struct Stage3DView: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject {
         let controller: ShowController
+        weak var view: SCNView?
         let scene = SCNScene()
         let camera = SCNNode()
         private let target = SCNNode(geometry: SCNSphere(radius: 0.08))
@@ -139,6 +141,12 @@ struct Stage3DView: NSViewRepresentable {
         }
 
         func sync() {
+            if let camera = view?.pointOfView {
+                let t = camera.simdWorldTransform
+                func v(_ c: SIMD4<Float>) -> SIMD3<Double> { SIMD3(Double(c.x), Double(c.y), Double(c.z)) }
+                controller.viewer = ViewerFrame(position: v(t.columns.3), right: v(t.columns.0),
+                                                up: v(t.columns.1), forward: -v(t.columns.2))
+            }
             let show = controller.show
             let master = controller.blackout ? 0 : controller.grandMaster
             let fixtures = controller.outputFixtures
