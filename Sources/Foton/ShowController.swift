@@ -6,7 +6,26 @@ import UniformTypeIdentifiers
 /// App state: the show, the selection and the DMX output loop.
 @MainActor @Observable
 final class ShowController {
-    var show = Show()
+    /// The show lives in unobserved storage so the 40 Hz engine doesn't redraw the whole UI.
+    /// Edits made through `show` bump `structureRevision` (everything that reads `show` updates);
+    /// the engine writes `storage` directly and bumps `liveRevision` at `uiRate`, which only the
+    /// views that animate (plan, inspector) observe.
+    @ObservationIgnored private var storage = Show()
+    private(set) var structureRevision = 0
+    private(set) var liveRevision = 0
+    @ObservationIgnored private var liveTicks = 0
+
+    var show: Show {
+        get {
+            _ = structureRevision
+            return storage
+        }
+        set {
+            storage = newValue
+            structureRevision &+= 1
+        }
+    }
+
     var selection: Set<UUID> = []
     var grandMaster = 1.0
     var blackout = false
@@ -31,6 +50,8 @@ final class ShowController {
     @ObservationIgnored private let startTime = Date()
 
     static let frameRate = 40.0
+    /// How often animating views refresh while the engine is moving things.
+    static let uiRate = 20.0
 
     init() {
         loadDemo()
@@ -49,22 +70,39 @@ final class ShowController {
     // MARK: - Engine
 
     private func tick() {
+        var moved = false
+        var fadeEnded = false
         if let fade = activeFade {
             let t = fade.progress(elapsed: Date().timeIntervalSince(fadeStart))
-            if let spatial = fade.apply(progress: t, to: &show.fixtures) { applySpatial(spatial) }
-            fadeProgress = t
-            if t >= 1 { activeFade = nil }
+            if let spatial = fade.apply(progress: t, to: &storage.fixtures) { applySpatial(spatial) }
+            moved = true
+            if t >= 1 {
+                activeFade = nil
+                fadeProgress = 1
+                fadeEnded = true
+            }
         }
-        if show.effect != .none {
-            let offset = show.effect.offset(time: Date().timeIntervalSince(startTime), radius: show.effectRadius, speed: show.effectSpeed)
-            show.target = Vec3(effectCenter.simd + offset)
+        if storage.effect != .none {
+            let offset = storage.effect.offset(time: Date().timeIntervalSince(startTime),
+                                               radius: storage.effectRadius, speed: storage.effectSpeed)
+            storage.target = Vec3(effectCenter.simd + offset)
+            moved = true
         }
-        for i in show.fixtures.indices where show.fixtures[i].followsTarget {
-            aim(index: i, at: show.target)
+        for i in storage.fixtures.indices where storage.fixtures[i].followsTarget {
+            moved = aimStorage(i, at: storage.target) || moved
         }
-        let rendered = DMXRenderer.render(show.fixtures, grandMaster: grandMaster, blackout: blackout)
-        frames = rendered
-        let settings = show.output
+        let rendered = DMXRenderer.render(storage.fixtures, grandMaster: grandMaster, blackout: blackout)
+
+        liveTicks &+= 1
+        let uiFrame = liveTicks % max(Int(Self.frameRate / Self.uiRate), 1) == 0
+        if fadeEnded {
+            structureRevision &+= 1 // fades can change follow flags and effect settings shown in the bars
+        } else if moved && uiFrame {
+            liveRevision &+= 1
+            if let fade = activeFade { fadeProgress = fade.progress(elapsed: Date().timeIntervalSince(fadeStart)) }
+        }
+        if uiFrame { frames = rendered }
+        let settings = storage.output
         let output = output
         outputQueue.async { [weak self] in
             output.send(frames: rendered, settings: settings)
@@ -79,14 +117,16 @@ final class ShowController {
 
     /// Applies `change` to every selected fixture.
     func updateSelected(_ change: (inout Fixture) -> Void) {
-        for i in show.fixtures.indices where selection.contains(show.fixtures[i].id) {
-            change(&show.fixtures[i])
+        for i in storage.fixtures.indices where selection.contains(storage.fixtures[i].id) {
+            change(&storage.fixtures[i])
         }
+        structureRevision &+= 1
     }
 
     func update(_ id: UUID, _ change: (inout Fixture) -> Void) {
-        guard let i = show.fixtures.firstIndex(where: { $0.id == id }) else { return }
-        change(&show.fixtures[i])
+        guard let i = storage.fixtures.firstIndex(where: { $0.id == id }) else { return }
+        change(&storage.fixtures[i])
+        structureRevision &+= 1
     }
 
     func addFixtures(profile: FixtureProfile, modeIndex: Int, count: Int, universe: Int, startAddress: Int?,
@@ -133,17 +173,22 @@ final class ShowController {
 
     // MARK: - Spatial
 
-    func aim(index i: Int, at target: Vec3) {
-        if let angles = Spatial.aim(show.fixtures[i], at: target) {
-            show.fixtures[i].state.pan = angles.pan
-            show.fixtures[i].state.tilt = angles.tilt
-        }
+    /// Aims without notifying observers; returns whether pan/tilt changed.
+    private func aimStorage(_ i: Int, at target: Vec3) -> Bool {
+        guard let angles = Spatial.aim(storage.fixtures[i], at: target) else { return false }
+        let state = storage.fixtures[i].state
+        guard abs(state.pan - angles.pan) > 1e-6 || abs(state.tilt - angles.tilt) > 1e-6 else { return false }
+        storage.fixtures[i].state.pan = angles.pan
+        storage.fixtures[i].state.tilt = angles.tilt
+        return true
     }
 
     func aimSelected(at target: Vec3) {
-        for i in show.fixtures.indices where selection.contains(show.fixtures[i].id) {
-            aim(index: i, at: target)
+        var changed = false
+        for i in storage.fixtures.indices where selection.contains(storage.fixtures[i].id) {
+            changed = aimStorage(i, at: target) || changed
         }
+        if changed { structureRevision &+= 1 }
     }
 
     /// Moves the target (and the effect center) to a new point; followers update on the next tick.
@@ -161,12 +206,13 @@ final class ShowController {
         SpatialSnapshot(center: effectCenter, effect: show.effect, radius: show.effectRadius, speed: show.effectSpeed)
     }
 
+    /// Writes straight to storage: called by the engine every frame during spatial fades.
     private func applySpatial(_ s: SpatialSnapshot) {
-        effectCenter = s.center
-        show.effect = s.effect
-        show.effectRadius = s.radius
-        show.effectSpeed = s.speed
-        if s.effect == .none { show.target = s.center }
+        if effectCenter != s.center { effectCenter = s.center }
+        storage.effect = s.effect
+        storage.effectRadius = s.radius
+        storage.effectSpeed = s.speed
+        if s.effect == .none { storage.target = s.center }
     }
 
     /// Records every fixture plus the spatial target as a new cue after the current one.
@@ -203,6 +249,7 @@ final class ShowController {
         activeFade = CueFade(cue: cue, fixtures: show.fixtures, spatial: currentSpatial)
         fadeStart = Date()
         fadeProgress = 0
+        structureRevision &+= 1
         if !cue.isPreset { currentCueID = cue.id }
         tick()
     }
@@ -223,9 +270,10 @@ final class ShowController {
     /// Jumps the running fade to its end.
     func finishFade() {
         guard let fade = activeFade else { return }
-        if let spatial = fade.apply(progress: 1, to: &show.fixtures) { applySpatial(spatial) }
+        if let spatial = fade.apply(progress: 1, to: &storage.fixtures) { applySpatial(spatial) }
         activeFade = nil
         fadeProgress = 1
+        structureRevision &+= 1
     }
 
     func updateCueProperties(_ id: UUID, name: String, fadeTime: Double) {

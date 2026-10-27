@@ -14,6 +14,7 @@ struct Stage3DView: NSViewRepresentable {
         let view = SCNView()
         view.scene = context.coordinator.scene
         view.allowsCameraControl = true
+        view.preferredFramesPerSecond = 60
         view.backgroundColor = NSColor(white: 0.04, alpha: 1)
         view.antialiasingMode = .multisampling4X
         view.pointOfView = context.coordinator.camera
@@ -64,7 +65,7 @@ struct Stage3DView: NSViewRepresentable {
 
         private func buildEnvironment() {
             let floor = SCNFloor()
-            floor.reflectivity = 0.05
+            floor.reflectivity = 0 // a reflective floor renders the scene twice
             floor.firstMaterial?.diffuse.contents = NSColor(white: 0.18, alpha: 1)
             floor.firstMaterial?.lightingModel = .lambert
             scene.rootNode.addChildNode(SCNNode(geometry: floor))

@@ -20,6 +20,8 @@ struct PlanView: View {
     }
 
     var body: some View {
+        // Redraw while the engine animates (effects, fades, followers).
+        let _ = controller.liveRevision
         GeometryReader { geo in
             let map = PlanMapping(size: geo.size, show: controller.show)
             Canvas { ctx, _ in draw(ctx, map) }

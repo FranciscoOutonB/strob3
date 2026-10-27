@@ -6,6 +6,7 @@ struct InspectorView: View {
     @Environment(ShowController.self) private var controller
 
     var body: some View {
+        let _ = controller.liveRevision
         let selected = controller.selectedFixtures
         if let first = selected.first {
             Form {
