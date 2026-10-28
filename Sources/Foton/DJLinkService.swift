@@ -32,6 +32,8 @@ final class DJLinkService {
     @ObservationIgnored private var keepAliveTimer: Timer?
     @ObservationIgnored private var metadataCache: [TrackKey: TrackMetadata] = [:]
     @ObservationIgnored private var fetching = Set<TrackKey>()
+    /// When a fetch last failed, so retries wait a while.
+    @ObservationIgnored private var failedAt: [TrackKey: Double] = [:]
     @ObservationIgnored private var ticks = 0
 
     /// Called on every beat of the tempo master: (effective BPM, beat within bar).
@@ -121,6 +123,12 @@ final class DJLinkService {
         }
         ticks &+= 1
         if ticks % 20 == 0 { state.expire(at: now) }
+        // Players whose track has no metadata yet (status came before their IP, or a fetch failed): try again.
+        if ticks % 40 == 0 {
+            for (number, player) in state.players where player.trackKey != nil && player.metadata == nil {
+                loadMetadata(for: number)
+            }
+        }
         if ticks % 4 == 0 { revision &+= 1 }
     }
 
@@ -137,7 +145,8 @@ final class DJLinkService {
             state.setMetadata(metadata, for: key)
             return
         }
-        guard key.trackType == 1, !fetching.contains(key), let ip = state.players[key.player]?.ip, !ip.isEmpty else { return }
+        guard key.trackType == 1, !fetching.contains(key), let ip = state.players[key.player]?.ip, !ip.isEmpty,
+              now - (failedAt[key] ?? -.infinity) > 10 else { return }
         // Queries must come from a player number nobody is using.
         let used = Set(state.players.keys)
         guard let device = [4, 3, 2, 1, 5, 6].first(where: { !used.contains($0) }) else {
@@ -155,6 +164,7 @@ final class DJLinkService {
                     self.state.setMetadata(metadata, for: key)
                     self.revision &+= 1
                 case .failure(let error):
+                    self.failedAt[key] = self.now
                     self.message = "Metadata de \(ip): \(error.localizedDescription)"
                 }
             }

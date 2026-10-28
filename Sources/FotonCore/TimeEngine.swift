@@ -188,10 +188,30 @@ public struct DJLinkSimulator: Sendable {
         public var pitch: Double
         public var onAir: Bool
         public var lastBeat = 0
+
+        public init(number: Int, rekordboxID: Int, track: TrackMetadata, playing: Bool = false, positionMs: Double = 0,
+                    since: Double = 0, pitch: Double = 0, onAir: Bool = false) {
+            self.number = number
+            self.rekordboxID = rekordboxID
+            self.track = track
+            self.playing = playing
+            self.positionMs = positionMs
+            self.since = since
+            self.pitch = pitch
+            self.onAir = onAir
+        }
     }
 
     public private(set) var decks: [Deck]
     public var masterDeck: Int
+    /// Model name in status packets.
+    public var playerName = "CDJ-SIM"
+
+    /// Starts with the given decks instead of the two demo ones.
+    public init(decks: [Deck], master: Int) {
+        self.decks = decks
+        masterDeck = master
+    }
 
     public init(time: Double = 0) {
         decks = [
@@ -275,6 +295,34 @@ public struct DJLinkSimulator: Sendable {
         decks[i].onAir = playing || decks[i].onAir
     }
 
+    public func positionMs(of number: Int, at time: Double) -> Double? {
+        decks.first { $0.number == number }.map { position(of: $0, at: time) }
+    }
+
+    /// Keeps the playhead where it is and changes the speed from now on.
+    public mutating func setPitch(_ number: Int, _ pitch: Double, at time: Double) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        decks[i].positionMs = position(of: decks[i], at: time)
+        decks[i].since = time
+        decks[i].pitch = pitch
+    }
+
+    public mutating func setOnAir(_ number: Int, _ onAir: Bool) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        decks[i].onAir = onAir
+    }
+
+    /// Loads a track, stopped at the start.
+    public mutating func load(_ number: Int, track: TrackMetadata, rekordboxID: Int, at time: Double) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        decks[i].track = track
+        decks[i].rekordboxID = rekordboxID
+        decks[i].playing = false
+        decks[i].positionMs = 0
+        decks[i].since = time
+        decks[i].lastBeat = 0
+    }
+
     public mutating func seek(_ number: Int, toMs ms: Int, at time: Double) {
         guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
         decks[i].positionMs = Double(ms)
@@ -295,7 +343,7 @@ public struct DJLinkSimulator: Sendable {
             let nextCue = d.track.cues.filter { Double($0.positionMs) > ms }.map(\.positionMs).min()
             let barsToCue = nextCue.map { Int((Double($0) - ms) / (60_000 / bpm) / 4) + 1 }.flatMap { $0 <= 64 ? $0 : nil }
             out.append(.status(DJLink.Status(
-                device: d.number, name: "CDJ-SIM", trackSourcePlayer: d.number, trackSlot: 3, trackType: 1,
+                device: d.number, name: playerName, trackSourcePlayer: d.number, trackSlot: 3, trackType: 1,
                 rekordboxID: d.rekordboxID, playState: d.playing ? 3 : 5, isPlaying: d.playing,
                 isMaster: d.number == masterDeck, isSynced: true, isOnAir: d.onAir, pitch: d.pitch, bpm: bpm,
                 beat: beatNumber, beatInBar: beatInBar, barsToCue: barsToCue)))

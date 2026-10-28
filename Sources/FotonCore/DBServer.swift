@@ -259,8 +259,8 @@ public final class DBServerClient {
     static let menuData: UInt8 = 0x08
 
     /// Asks the player which TCP port its dbserver listens on.
-    public static func port(ip: String, timeout: Double = 2) throws -> UInt16 {
-        let fd = try connect(ip: ip, port: 12523, timeout: timeout)
+    public static func port(ip: String, queryPort: UInt16 = 12523, timeout: Double = 2) throws -> UInt16 {
+        let fd = try connect(ip: ip, port: queryPort, timeout: timeout)
         defer { close(fd) }
         try send(fd, [0x00, 0x00, 0x00, 0x0F] + Array("RemoteDBServer".utf8) + [0])
         let reply = try receive(fd, 2)
@@ -352,8 +352,8 @@ public final class DBServerClient {
     }
 
     /// Everything about a track, best effort: each part that fails is left empty.
-    public static func fetch(ip: String, key: TrackKey, device: UInt8) throws -> TrackMetadata {
-        let port = try port(ip: ip)
+    public static func fetch(ip: String, key: TrackKey, device: UInt8, queryPort: UInt16 = 12523) throws -> TrackMetadata {
+        let port = try port(ip: ip, queryPort: queryPort)
         let client = try DBServerClient(ip: ip, port: port, device: device)
         var t = TrackMetadata()
         try client.metadata(slot: key.slot, trackType: key.trackType, id: key.rekordboxID, into: &t)

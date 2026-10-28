@@ -1456,3 +1456,150 @@ final class ManagedBox<T>: @unchecked Sendable {
         return Data(local + central + end)
     }
 }
+
+@Suite struct VirtualCDJTests {
+    @Test func encodedPacketsParseBack() throws {
+        let status = DJLink.Status(device: 2, name: "CDJ-3000", trackSourcePlayer: 2, trackSlot: 3, trackType: 1,
+                                   rekordboxID: 4242, playState: 3, isPlaying: true, isMaster: true, isSynced: false,
+                                   isOnAir: true, pitch: 2.5, bpm: 126.5, beat: 77, beatInBar: 1, barsToCue: 12)
+        guard case .status(let s)? = DJLink.parse(DJLink.encode(.status(status))) else { Issue.record("status"); return }
+        #expect(s.device == 2 && s.rekordboxID == 4242 && s.isPlaying && s.isMaster && !s.isSynced && s.isOnAir)
+        #expect(abs(s.pitch - 2.5) < 0.001 && s.bpm == 126.5 && s.beat == 77 && s.barsToCue == 12 && s.name == "CDJ-3000")
+
+        let beat = DJLink.Beat(device: 1, bpm: 128, pitch: -1.5, beatInBar: 3, nextBeatMs: 465)
+        guard case .beat(let b)? = DJLink.parse(DJLink.encode(.beat(beat))) else { Issue.record("beat"); return }
+        #expect(b.device == 1 && b.bpm == 128 && abs(b.pitch + 1.5) < 0.001 && b.beatInBar == 3 && b.nextBeatMs == 465)
+
+        let position = DJLink.Position(device: 3, trackLengthSeconds: 360, positionMs: 61_234, pitch: 4.2, effectiveBPM: 133.4)
+        guard case .position(let p)? = DJLink.parse(DJLink.encode(.position(position))) else { Issue.record("position"); return }
+        #expect(p.positionMs == 61_234 && p.trackLengthSeconds == 360 && abs(p.pitch - 4.2) < 0.001 && p.effectiveBPM == 133.4)
+
+        let hello = DJLink.Announcement(name: "CDJ-3000", number: 4, ip: "10.0.0.7")
+        #expect(DJLink.parse(DJLink.encode(.announcement(hello))) == .announcement(hello))
+    }
+
+    @Test func dbserverServesWhatFotonReads() throws {
+        let track = DJLinkSimulator.makeTrack("Test Rave", "Foton", bpm: 130, seconds: 240)
+        let host = try DBServerHost(device: 1, queryPort: 0, port: 0)
+        defer { host.stop() }
+        host.setTrack(track, id: 555)
+        let key = TrackKey(player: 1, slot: 3, trackType: 1, rekordboxID: 555)
+        #expect(try DBServerClient.port(ip: "127.0.0.1", queryPort: host.queryPort) == host.port)
+        let got = try DBServerClient.fetch(ip: "127.0.0.1", key: key, device: 3, queryPort: host.queryPort)
+        #expect(got.title == "Test Rave" && got.artist == "Foton" && got.bpm == 130 && got.durationSeconds == 240 && got.key == "8A")
+        #expect(got.beatGrid == track.beatGrid)
+        #expect(got.cues == track.cues)
+        #expect(got.waveformPreview == track.waveformPreview)
+        #expect(got.waveformDetail == track.waveformDetail)
+        #expect(got.colorWaveform == track.colorWaveform)
+        let phrases = try #require(got.structure?.phrases)
+        #expect(phrases.map(\.kind) == track.structure?.phrases.map(\.kind))
+        #expect(phrases.map(\.startMs) == track.structure?.phrases.map(\.startMs))
+        #expect(phrases.map(\.fillBeat) == track.structure?.phrases.map(\.fillBeat))
+
+        // Unknown tracks are reported as missing.
+        #expect(throws: DBServerError.notFound) {
+            _ = try DBServerClient.fetch(ip: "127.0.0.1", key: TrackKey(player: 1, slot: 3, trackType: 1, rekordboxID: 9),
+                                         device: 3, queryPort: host.queryPort)
+        }
+    }
+
+    @Test func simulatorPitchKeepsPlayhead() {
+        let track = DJLinkSimulator.makeTrack("A", "B", bpm: 120, seconds: 60)
+        var sim = DJLinkSimulator(decks: [.init(number: 1, rekordboxID: 1, track: track, playing: true)], master: 1)
+        sim.setPitch(1, 10, at: 2)
+        #expect(sim.positionMs(of: 1, at: 2) == 2000)
+        #expect(abs((sim.positionMs(of: 1, at: 3) ?? 0) - 3100) < 0.001)
+        sim.load(1, track: track, rekordboxID: 2, at: 3)
+        #expect(sim.positionMs(of: 1, at: 10) == 0)
+    }
+}
+
+@Suite struct RekordboxANLZTests {
+    static func be(_ v: Int, _ n: Int) -> [UInt8] { (0..<n).reversed().map { UInt8(truncatingIfNeeded: v >> (8 * $0)) } }
+    static func utf16(_ s: String) -> [UInt8] { (Array(s.utf16) + [0]).flatMap { be(Int($0), 2) } }
+
+    /// A tagged section: fourcc, header length, total length, the rest of the header, then the body.
+    static func section(_ tag: String, header: [UInt8], body: [UInt8]) -> [UInt8] {
+        let lh = 12 + header.count
+        return Array(tag.utf8) + be(lh, 4) + be(lh + body.count, 4) + header + body
+    }
+
+    static func file(_ sections: [[UInt8]]) -> [UInt8] {
+        let body = sections.flatMap { $0 }
+        return Array("PMAI".utf8) + be(0x1C, 4) + be(0x1C + body.count, 4) + [UInt8](repeating: 0, count: 0x10) + body
+    }
+
+    static func dat(path: String) -> [UInt8] {
+        let path16 = utf16(path)
+        let grid = (0..<8).flatMap { i in be(i % 4 + 1, 2) + be(12_800, 2) + be(i * 469, 4) }
+        let pcpt = Array("PCPT".utf8) + be(0x1C, 4) + be(0x38, 4) + be(1, 4) + be(4, 4) + be(0x10000, 4)
+            + be(0xFFFF, 2) + be(0xFFFF, 2) + [1, 0] + be(1000, 2) + be(1876, 4) + be(0xFFFF_FFFF, 4) + [UInt8](repeating: 0, count: 16)
+        return file([
+            section("PPTH", header: be(path16.count, 4), body: path16),
+            section("PQTZ", header: be(0, 4) + be(0x80000, 4) + be(8, 4), body: grid),
+            section("PCOB", header: be(1, 4) + be(0, 2) + be(1, 2) + be(0xFFFF_FFFF, 4), body: pcpt),
+            section("PWAV", header: be(400, 4) + be(0x10000, 4), body: (0..<400).map { UInt8(0xA0 | ($0 % 32)) }),
+        ])
+    }
+
+    static func ext(structure: SongStructure) -> [UInt8] {
+        let comment = utf16("Drop")
+        let pcp2 = Array("PCP2".utf8) + be(0x10, 4) + be(44 + comment.count + 4, 4) + be(2, 4) + [1, 0, 0, 0]
+            + be(3752, 4) + be(0xFFFF_FFFF, 4) + [0x2A] + [UInt8](repeating: 0, count: 7) + be(0, 2) + be(0, 2)
+            + be(comment.count, 4) + comment + [0x16, 255, 40, 40]
+        return file([
+            section("PWV3", header: be(1, 4) + be(6, 4) + be(0x960000, 4), body: [1, 2, 3, 4, 5, 6]),
+            section("PCO2", header: be(1, 4) + be(1, 2) + be(0, 2), body: pcp2),
+            DBEncode.colorWaveformTag([0xE07C, 0x1F80]),
+            DBEncode.structureTag(structure),
+        ])
+    }
+
+    @Test func readsDatAndExt() throws {
+        let structure = SongStructure(mood: .high, phrases: [
+            SongPhrase(index: 1, kind: .intro, name: "Intro", startBeat: 1, endBeat: 5, fillBeat: nil, startMs: 0, endMs: 1876),
+            SongPhrase(index: 2, kind: .chorus, name: "Chorus", startBeat: 5, endBeat: 9, fillBeat: nil, startMs: 1876, endMs: 3752),
+        ])
+        var t = TrackMetadata()
+        ANLZ.load(dat: Self.dat(path: "/Contents/Artist/song.mp3"), ext: Self.ext(structure: structure), into: &t)
+        #expect(t.beatGrid.count == 8 && t.beatGrid[1] == BeatGridEntry(beatInBar: 2, bpm: 128, timeMs: 469))
+        #expect(t.bpm == 128)
+        #expect(t.waveformPreview.count == 400 && t.waveformPreview[3] == 3)
+        #expect(t.waveformDetail == [1, 2, 3, 4, 5, 6])
+        #expect(t.colorWaveform == [0xE07C, 0x1F80])
+        // Extended cues (with names and colors) win over the plain list.
+        #expect(t.cues == [DJCue(hotCue: 2, isLoop: false, positionMs: 3752, name: "Drop", color: [255, 40, 40])])
+        #expect(t.structure?.phrases.map(\.kind) == [.intro, .chorus])
+        #expect(t.structure?.phrases.last?.startMs == 1876)
+
+        var plain = TrackMetadata()
+        ANLZ.load(dat: Self.dat(path: "/x.mp3"), ext: nil, into: &plain)
+        #expect(plain.cues == [DJCue(hotCue: 1, isLoop: false, positionMs: 1876)])
+        let ppth = try #require(ANLZ.sections(Self.dat(path: "/Contents/Ñandú.mp3")).first { $0.tag == "PPTH" })
+        #expect(ANLZ.path(ppth.bytes) == "/Contents/Ñandú.mp3")
+    }
+
+    @Test func scansUSBExport() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("anlz-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let anlz = root.appendingPathComponent("PIONEER/USBANLZ/P016/0000A1B2")
+        let music = root.appendingPathComponent("Contents/Artist")
+        try FileManager.default.createDirectory(at: anlz, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: music, withIntermediateDirectories: true)
+        try Data([0]).write(to: music.appendingPathComponent("song.mp3"))
+        try Data(Self.dat(path: "/Contents/Artist/song.mp3")).write(to: anlz.appendingPathComponent("ANLZ0000.DAT"))
+        try Data(Self.ext(structure: SongStructure(mood: .high, phrases: []))).write(to: anlz.appendingPathComponent("ANLZ0000.EXT"))
+        // A track whose audio is missing is skipped.
+        let other = root.appendingPathComponent("PIONEER/USBANLZ/P016/0000FFFF")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data(Self.dat(path: "/Contents/missing.mp3")).write(to: other.appendingPathComponent("ANLZ0000.DAT"))
+
+        let tracks = RekordboxLibrary.scan(root)
+        #expect(tracks.count == 1)
+        let track = try #require(tracks.first)
+        #expect(track.audio.lastPathComponent == "song.mp3" && track.ext != nil)
+        #expect(track.metadata().beatGrid.count == 8)
+        #expect(track.rekordboxID > 0 && track.rekordboxID == AnalyzedTrack(audio: track.audio, dat: track.dat).rekordboxID)
+    }
+}
