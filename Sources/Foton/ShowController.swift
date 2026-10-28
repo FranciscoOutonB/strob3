@@ -140,11 +140,27 @@ final class ShowController {
     }
 
     var grandMaster = 1.0
+    /// Which panel the main window shows at the bottom.
+    var bottomPanel: BottomPanel = .faders
+    /// Center view of the main window.
+    var stageMode: StageMode = .plan
+    /// Right-hand drawer, if open.
+    var sideDrawer: SideDrawer?
+
+    func toggleDrawer(_ drawer: SideDrawer) {
+        sideDrawer = sideDrawer == drawer ? nil : drawer
+    }
     /// Scales every phaser and marker movement (1 = normal).
     var speedMaster = 1.0
     @ObservationIgnored private var clock = EffectClock()
     @ObservationIgnored private var tapTempo = TapTempo()
     @ObservationIgnored private var lastTick: Double?
+
+    /// Show tempo for displays that refresh with the engine (it may follow the DJ's master player).
+    var liveBPM: Double {
+        _ = liveRevision
+        return storage.bpm
+    }
 
     /// Beat position for a blinking tempo light.
     var beatPhase: Double {
@@ -189,6 +205,14 @@ final class ShowController {
 
     /// OSC / MIDI / Companion control.
     @ObservationIgnored let remote = RemoteControl()
+    /// Pro DJ Link players and the time engine that follows them.
+    @ObservationIgnored let djlink = DJLinkService()
+    @ObservationIgnored private var triggerTracker = TriggerTracker()
+    /// Time engine readout, refreshed at UI rate.
+    private(set) var timecode = "--:--:--:--"
+    private(set) var timeSourceDescription = "Sin player"
+    private(set) var lastTrigger: String?
+    @ObservationIgnored private var lastTimeSourceKey: TrackKey?
 
     /// Art-Net nodes found by the last poll.
     private(set) var nodes: [ArtNetNode] = []
@@ -286,6 +310,7 @@ final class ShowController {
                                      uniquingKeysWith: { a, _ in a })
         if storage.markers.contains(where: { $0.spatial.effect != .none }) { moved = true }
 
+        runTimeEngine(uiFrame: liveTicks % 4 == 0)
         mixedFixtures = Mixer.mix(storage.fixtures, playbacks: Array(playbacks.values), time: time)
         let previous = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         var composed = Composer.compose(base: mixedFixtures, programmer: programmerStorage, presets: storage.presetPool,
@@ -324,6 +349,104 @@ final class ShowController {
                 if self?.outputError != error { self?.outputError = error }
             }
         }
+    }
+
+    // MARK: - Time engine (Pro DJ Link)
+
+    /// The player that drives timecode and triggers.
+    var timeSourcePlayer: DJPlayer? {
+        let players = djlink.state.players
+        switch storage.showlist.source {
+        case .master: return players.values.first { $0.isMaster } ?? players.values.first { $0.isPlaying && $0.isOnAir }
+        case .player(let n): return players[n]
+        }
+    }
+
+    private func runTimeEngine(uiFrame: Bool) {
+        guard djlink.isActive else { return }
+        djlink.tick()
+        let player = timeSourcePlayer
+        let position = player?.positionMs(at: djlink.now)
+        let track = player.flatMap { storage.showlist.track(for: $0.metadata, rekordboxID: $0.status?.rekordboxID) }
+        if storage.showlist.triggersEnabled {
+            for trigger in triggerTracker.update(track: track, positionMs: position) {
+                runCommand(trigger.command)
+                lastTrigger = "\(trigger.name) → \(trigger.command)"
+            }
+        } else {
+            _ = triggerTracker.update(track: nil, positionMs: nil)
+        }
+        guard uiFrame else { return }
+        let text = position.map { storage.showlist.rate.format((track?.offsetMs ?? 0) + $0) } ?? "--:--:--:--"
+        if text != timecode { timecode = text }
+        let description = player.map { p in
+            let title = p.metadata?.title ?? "track \(p.status?.rekordboxID ?? 0)"
+            return "Player \(p.number) · \(title)" + (track == nil ? " (no está en la showlist)" : "")
+        } ?? "Sin player"
+        if description != timeSourceDescription { timeSourceDescription = description }
+        if player?.trackKey != lastTimeSourceKey {
+            lastTimeSourceKey = player?.trackKey
+            structureRevision &+= 1 // the showlist panel follows the playing track
+        }
+    }
+
+    /// Showlist entry of what the time source is playing.
+    var currentShowTrack: ShowTrack? {
+        guard let p = timeSourcePlayer else { return nil }
+        return show.showlist.track(for: p.metadata, rekordboxID: p.status?.rekordboxID)
+    }
+
+    /// Adds the time source's track to the showlist with its own timecode hour.
+    @discardableResult
+    func addCurrentTrackToShowlist() -> ShowTrack? {
+        guard let p = timeSourcePlayer, currentShowTrack == nil else { return currentShowTrack }
+        var track = ShowTrack(title: p.metadata?.title ?? "", artist: p.metadata?.artist ?? "",
+                              rekordboxID: p.status?.rekordboxID, offsetMs: show.showlist.nextOffsetMs)
+        if track.title.isEmpty { track.title = "Track \(p.status?.rekordboxID ?? 0)" }
+        show.showlist.tracks.append(track)
+        return track
+    }
+
+    func updateShowTrack(_ id: UUID, _ change: (inout ShowTrack) -> Void) {
+        guard let i = show.showlist.tracks.firstIndex(where: { $0.id == id }) else { return }
+        change(&show.showlist.tracks[i])
+    }
+
+    func deleteShowTrack(_ id: UUID) {
+        show.showlist.tracks.removeAll { $0.id == id }
+    }
+
+    /// Trigger at the time source's current position.
+    func addTriggerHere(command: String = "go") {
+        guard let track = addCurrentTrackToShowlist(), let p = timeSourcePlayer,
+              let position = p.positionMs(at: djlink.now) else { return }
+        updateShowTrack(track.id) {
+            $0.triggers.append(TrackTrigger(name: "Trigger \($0.triggers.count + 1)", timeMs: position, command: command))
+            $0.triggers.sort { $0.timeMs < $1.timeMs }
+        }
+    }
+
+    /// One trigger per memory/hot cue of the playing track (skips cues that already have one).
+    func addTriggersFromCues() {
+        guard let track = addCurrentTrackToShowlist(), let cues = timeSourcePlayer?.metadata?.cues else { return }
+        updateShowTrack(track.id) { t in
+            for cue in cues where !t.triggers.contains(where: { abs($0.timeMs - cue.positionMs) < 50 }) {
+                t.triggers.append(TrackTrigger(name: cue.label, timeMs: cue.positionMs, command: "go"))
+            }
+            t.triggers.sort { $0.timeMs < $1.timeMs }
+        }
+    }
+
+    func updateTrigger(track trackID: UUID, trigger id: UUID, _ change: (inout TrackTrigger) -> Void) {
+        updateShowTrack(trackID) { t in
+            guard let i = t.triggers.firstIndex(where: { $0.id == id }) else { return }
+            change(&t.triggers[i])
+            t.triggers.sort { $0.timeMs < $1.timeMs }
+        }
+    }
+
+    func deleteTrigger(track trackID: UUID, trigger id: UUID) {
+        updateShowTrack(trackID) { $0.triggers.removeAll { $0.id == id } }
     }
 
     // MARK: - Patch editing
@@ -1336,6 +1459,12 @@ final class ShowController {
         launched = true
         remote.controller = self
         remote.start()
+        djlink.onMasterBeat = { [weak self] bpm, beatInBar in
+            guard let self, self.storage.showlist.followMasterBPM, bpm > 20 else { return }
+            self.storage.bpm = (bpm * 10).rounded() / 10
+            self.clock.align(toBeatInBar: beatInBar)
+        }
+        djlink.start()
         if recoverAutosave() { return }
         if reopenLastShow, let last = recentFiles.first, FileManager.default.fileExists(atPath: last.path), load(last) {
             return

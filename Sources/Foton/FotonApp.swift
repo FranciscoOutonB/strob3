@@ -35,25 +35,6 @@ struct FotonApp: App {
                 }
         }
         .defaultSize(width: 1560, height: 940)
-
-        Window("Patch", id: "patch") {
-            PatchWindow()
-                .environment(controller)
-                .frame(minWidth: 900, minHeight: 560)
-        }
-        .defaultSize(width: 1400, height: 760)
-
-        Window("Hoja de cues", id: "cues") {
-            CueSheetWindow()
-                .environment(controller)
-        }
-        .defaultSize(width: 980, height: 520)
-
-        Window("Color", id: "color") {
-            ColorWindow()
-                .environment(controller)
-        }
-        .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Nuevo show") { controller.newShow() }.keyboardShortcut("n")
@@ -86,12 +67,17 @@ struct FotonApp: App {
                 Button("Grabar cue") { controller.storeCue() }.keyboardShortcut("r")
                 Button("Off lista seleccionada") { controller.off() }
                 Divider()
-                OpenWindowButton(title: "Hoja de cues", id: "cues", key: "e")
+                Button("Hoja de cues") { controller.bottomPanel = .cues }.keyboardShortcut("e", modifiers: [.command, .shift])
+                Button("DJ Link") { controller.bottomPanel = .djlink }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("Tap tempo") { controller.tap() }.keyboardShortcut("t", modifiers: [.command, .option])
             }
             CommandMenu("Luminarias") {
-                OpenPatchButton()
-                OpenColorButton()
+                Button("Patch") { controller.stageMode = .patch }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("Añadir luminarias") { controller.toggleDrawer(.addFixtures) }.keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("Salida DMX") { controller.toggleDrawer(.output) }
+                Button("Control remoto") { controller.toggleDrawer(.remote) }
+                Button("Color") { controller.bottomPanel = .color }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
                 Button("Importar librería…") { controller.importLibrary() }.keyboardShortcut("i")
                 Divider()
                 Button("Duplicar") { controller.duplicateSelected() }.keyboardShortcut("d")
@@ -122,15 +108,6 @@ struct FotonApp: App {
     }
 }
 
-/// Menu command that opens the patch window.
-struct OpenPatchButton: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button("Ventana de patch") { openWindow(id: "patch") }
-            .keyboardShortcut("p", modifiers: [.command, .shift])
-    }
-}
 
 /// File › Abrir reciente.
 struct RecentShowsMenu: View {

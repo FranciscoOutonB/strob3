@@ -1,8 +1,8 @@
 import FotonCore
 import SwiftUI
 
-/// Table view of a cue list: numbers (decimals allowed), names and timing, all editable.
-struct CueSheetWindow: View {
+/// Table of a cue list for the bottom drawer: numbers (decimals allowed), names and timing, all editable.
+struct CueSheetPanel: View {
     @Environment(ShowController.self) private var controller
     @State private var selectedCue: Cue.ID?
     @State private var message: String?
@@ -28,13 +28,15 @@ struct CueSheetWindow: View {
                 }
                 .disabled(selectedCue == nil)
             }
-            .padding(10)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
             Divider()
             if let list {
                 CueTable(list: list, selection: $selectedCue, message: $message)
             }
         }
-        .frame(minWidth: 820, minHeight: 360)
+        .frame(height: InspectorView.height + 60)
+        .background(.background)
     }
 }
 
@@ -96,22 +98,5 @@ private struct CueTable: View {
             controller.updateCue(list: list.id, cue: cue.id) { $0[keyPath: key] = max(0, v) }
         }), format: .number.precision(.fractionLength(0...2)))
         .monospacedDigit()
-    }
-}
-
-/// Opens a window by id from a menu or toolbar.
-struct OpenWindowButton: View {
-    @Environment(\.openWindow) private var openWindow
-    let title: String
-    let id: String
-    var key: KeyEquivalent?
-    var modifiers: EventModifiers = [.command, .shift]
-
-    var body: some View {
-        if let key {
-            Button(title) { openWindow(id: id) }.keyboardShortcut(key, modifiers: modifiers)
-        } else {
-            Button(title) { openWindow(id: id) }
-        }
     }
 }

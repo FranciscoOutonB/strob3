@@ -38,4 +38,12 @@ public struct EffectClock: Sendable {
     public mutating func alignBeat() {
         beats = beats.rounded()
     }
+
+    /// Snaps to the nearest beat that sits at `beatInBar` (1–4) of a 4/4 bar, so bar-long effects start on the one.
+    public mutating func align(toBeatInBar beatInBar: Int) {
+        guard (1...4).contains(beatInBar) else { return alignBeat() }
+        let target = Double(beatInBar - 1)
+        let base = (beats / 4).rounded(.down) * 4 + target
+        beats = [base - 4, base, base + 4].min { abs($0 - beats) < abs($1 - beats) } ?? base
+    }
 }

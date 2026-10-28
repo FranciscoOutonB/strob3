@@ -3,7 +3,6 @@ import SwiftUI
 
 struct PatchSidebar: View {
     @Environment(ShowController.self) private var controller
-    @State private var showAdd = false
 
     var body: some View {
         @Bindable var controller = controller
@@ -41,6 +40,7 @@ struct PatchSidebar: View {
                             .help(conflicts.contains(f.id) ? "Direcciones solapadas con otra luminaria" : "Universo.dirección")
                     }
                     .tag(f.id)
+                    .draggable(f.id.uuidString)
                 }
                 .onDelete { controller.show.fixtures.remove(atOffsets: $0) }
             }
@@ -55,7 +55,7 @@ struct PatchSidebar: View {
         }
         .safeAreaInset(edge: .bottom) {
             HStack {
-                Button { showAdd = true } label: { Label("Añadir", systemImage: "plus") }
+                Button { controller.toggleDrawer(.addFixtures) } label: { Label("Añadir", systemImage: "plus") }
                 Button { controller.step(-1) } label: { Image(systemName: "chevron.left") }
                     .help("Anterior (⌘[)")
                 Button { controller.step(1) } label: { Image(systemName: "chevron.right") }
@@ -79,13 +79,11 @@ struct PatchSidebar: View {
             .padding(8)
             .background(.bar)
         }
-        .sheet(isPresented: $showAdd) { AddFixtureSheet() }
     }
 }
 
-struct AddFixtureSheet: View {
+struct AddFixturePanel: View {
     @Environment(ShowController.self) private var controller
-    @Environment(\.dismiss) private var dismiss
     @State private var search = ""
     @State private var profileID: String?
     @State private var modeIndex = 0
@@ -105,7 +103,7 @@ struct AddFixtureSheet: View {
     private var profile: FixtureProfile? { controller.allProfiles.first { $0.id == profileID } }
 
     var body: some View {
-        HSplitView {
+        VSplitView {
             VStack(spacing: 0) {
                 TextField("Buscar", text: $search).textFieldStyle(.roundedBorder).padding(8)
                 List(selection: $profileID) {
@@ -121,7 +119,7 @@ struct AddFixtureSheet: View {
                 }
                 Button("Importar librería…") { controller.importLibrary() }.padding(8)
             }
-            .frame(minWidth: 240)
+            .frame(minHeight: 180)
 
             Form {
                 if let profile {
@@ -147,28 +145,25 @@ struct AddFixtureSheet: View {
                         Text("Altura < 0.5 m las coloca en el piso apuntando hacia arriba.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    Section {
+                        Button {
+                            controller.addFixtures(profile: profile, modeIndex: modeIndex, count: count, universe: universe,
+                                                   startAddress: autoAddress ? nil : address, namePrefix: profile.name,
+                                                   spacing: spacing, height: height)
+                        } label: {
+                            Label("Añadir \(count) al patch", systemImage: "plus.circle.fill").frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .help("El cajón queda abierto para seguir añadiendo")
+                    }
                 } else {
                     Text("Elige un perfil de la librería").foregroundStyle(.secondary)
                 }
             }
             .formStyle(.grouped)
-            .frame(minWidth: 320)
+            .frame(minHeight: 260)
         }
-        .frame(width: 720, height: 480)
         .onChange(of: profileID) { modeIndex = 0 }
-        .toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("Cancelar") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Añadir") {
-                    guard let profile else { return }
-                    controller.addFixtures(profile: profile, modeIndex: modeIndex, count: count, universe: universe,
-                                           startAddress: autoAddress ? nil : address, namePrefix: profile.name,
-                                           spacing: spacing, height: height)
-                    dismiss()
-                }
-                .disabled(profile == nil)
-            }
-        }
     }
 }
 

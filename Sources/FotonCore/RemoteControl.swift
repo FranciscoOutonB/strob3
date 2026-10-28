@@ -194,6 +194,7 @@ public struct RemoteStatus: Equatable, Sendable {
     }
 
     public var show = ""
+    public var timecode = ""
     public var bpm = 120.0
     public var master = 1.0
     public var blackout = false
@@ -209,6 +210,7 @@ public struct RemoteStatus: Equatable, Sendable {
     public func messages() -> [OSCMessage] {
         var m: [OSCMessage] = [
             OSCMessage("/foton/state/show", [.string(show)]),
+            OSCMessage("/foton/state/timecode", [.string(timecode)]),
             OSCMessage("/foton/state/bpm", [.float(Float(bpm))]),
             OSCMessage("/foton/state/master", [.float(Float(master))]),
             OSCMessage("/foton/state/blackout", [.int(blackout ? 1 : 0)]),

@@ -166,7 +166,7 @@ struct TempoControl: View {
             Circle()
                 .fill(Color.orange.opacity(beat < 0.15 ? 1 : 0.2))
                 .frame(width: 10, height: 10)
-            TextField("BPM", value: Binding(get: { controller.show.bpm }, set: { controller.setBPM($0) }),
+            TextField("BPM", value: Binding(get: { controller.liveBPM }, set: { controller.setBPM($0) }),
                       format: .number.precision(.fractionLength(0...1)))
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 50)

@@ -184,6 +184,7 @@ extension ShowController {
         var s = RemoteStatus()
         let current = show
         s.show = showName
+        s.timecode = timecode
         s.bpm = current.bpm
         s.master = grandMaster
         s.blackout = blackout

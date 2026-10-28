@@ -3,6 +3,7 @@
 export function emptyState() {
 	return {
 		show: '',
+		timecode: '',
 		bpm: 0,
 		master: 1,
 		blackout: false,
@@ -32,6 +33,7 @@ export function applyStateMessage(state, address, args) {
 	let next
 	switch (key) {
 		case 'show':
+		case 'timecode':
 			next = String(value ?? '')
 			break
 		case 'bpm':
@@ -58,6 +60,7 @@ export function applyStateMessage(state, address, args) {
 export function variableValues(state) {
 	const values = {
 		show: state.show,
+		timecode: state.timecode,
 		bpm: state.bpm ? Math.round(state.bpm * 10) / 10 : '',
 		master: Math.round(state.master * 100),
 		blackout: state.blackout ? 'ON' : 'OFF',
@@ -79,6 +82,7 @@ export function variableValues(state) {
 export function variableDefinitions(executorCount) {
 	const defs = {
 		show: { name: 'Nombre del show' },
+		timecode: { name: 'Timecode del motor de tiempo (Pro DJ Link)' },
 		bpm: { name: 'Tempo (BPM)' },
 		master: { name: 'Grand master (%)' },
 		blackout: { name: 'Blackout (ON/OFF)' },

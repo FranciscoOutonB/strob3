@@ -865,3 +865,220 @@ final class ManagedBox<T>: @unchecked Sendable {
         set { lock.lock(); _value = newValue; lock.unlock() }
     }
 }
+
+@Suite struct DJLinkTests {
+    static func header(_ type: UInt8, _ length: Int, device: UInt8, name: String = "CDJ-3000") -> [UInt8] {
+        var b = [UInt8](repeating: 0, count: length)
+        b.replaceSubrange(0..<10, with: DJLink.magic)
+        b[0x0A] = type
+        let n = Array(name.utf8)
+        b.replaceSubrange(0x0B..<0x0B + n.count, with: n)
+        b[0x21] = device
+        return b
+    }
+
+    static func put(_ b: inout [UInt8], _ offset: Int, _ value: Int, _ size: Int) {
+        for i in 0..<size { b[offset + i] = UInt8((value >> (8 * (size - 1 - i))) & 0xFF) }
+    }
+
+    @Test func beatPacket() {
+        var b = Self.header(0x28, 0x60, device: 2)
+        Self.put(&b, 0x24, 469, 4)            // next beat in ms
+        Self.put(&b, 0x54, 0x100000 + 0x8000, 4) // +3.125 %
+        Self.put(&b, 0x5A, 12800, 2)          // 128.00 BPM
+        b[0x5C] = 3
+        guard case .beat(let beat)? = DJLink.parse(b) else { Issue.record("no es beat"); return }
+        #expect(beat.device == 2 && beat.bpm == 128 && beat.beatInBar == 3 && beat.nextBeatMs == 469)
+        #expect(abs(beat.pitch - 3.125) < 1e-9)
+        #expect(abs(beat.effectiveBPM - 132) < 1e-9)
+    }
+
+    @Test func statusPacket() {
+        var b = Self.header(0x0A, 0x200, device: 1)
+        b[0x28] = 1; b[0x29] = 3; b[0x2A] = 1
+        Self.put(&b, 0x2C, 4242, 4)
+        b[0x7B] = 3
+        b[0x89] = 0x40 | 0x20 | 0x08          // playing, master, on air
+        Self.put(&b, 0x8C, 0x100000, 4)
+        Self.put(&b, 0x92, 12400, 2)
+        Self.put(&b, 0xA0, 65, 4)
+        Self.put(&b, 0xA4, 0x01FF, 2)
+        b[0xA6] = 1
+        guard case .status(let s)? = DJLink.parse(b) else { Issue.record("no es status"); return }
+        #expect(s.device == 1 && s.name == "CDJ-3000" && s.rekordboxID == 4242 && s.trackSlot == 3)
+        #expect(s.isPlaying && s.isMaster && s.isOnAir && !s.isSynced)
+        #expect(s.bpm == 124 && s.beat == 65 && s.beatInBar == 1 && s.barsToCue == nil && s.pitch == 0)
+    }
+
+    @Test func precisePositionAndKeepAlive() {
+        var b = Self.header(0x0B, 0x3C, device: 3)
+        Self.put(&b, 0x24, 300, 4)
+        Self.put(&b, 0x28, 61_250, 4)
+        Self.put(&b, 0x2C, 0x1_0000_0000 - 250, 4) // −2.50 %
+        Self.put(&b, 0x38, 1250, 4)                // 125.0 BPM
+        guard case .position(let p)? = DJLink.parse(b) else { Issue.record("no es posición"); return }
+        #expect(p.positionMs == 61_250 && p.trackLengthSeconds == 300 && p.pitch == -2.5 && p.effectiveBPM == 125)
+
+        let ka = DJLink.keepAlive(name: "Foton", device: 7, mac: [1, 2, 3, 4, 5, 6], ip: [192, 168, 1, 50])
+        #expect(ka.count == 0x36 && ka[0x0A] == 0x06 && ka[0x24] == 7 && Array(ka[0x26..<0x2C]) == [1, 2, 3, 4, 5, 6])
+        guard case .announcement(let a)? = DJLink.parse(ka) else { Issue.record("no es anuncio"); return }
+        #expect(a.name == "Foton" && a.number == 7 && a.ip == "192.168.1.50")
+        #expect(DJLink.parse([1, 2, 3]) == nil)
+    }
+
+    @Test func playerPositionSources() {
+        var player = DJPlayer(number: 1)
+        player.status = DJLink.Status(device: 1, name: "", trackSourcePlayer: 1, trackSlot: 3, trackType: 1, rekordboxID: 9,
+                                      playState: 3, isPlaying: true, isMaster: true, isSynced: false, isOnAir: true,
+                                      pitch: 0, bpm: 120, beat: 9, beatInBar: 1, barsToCue: nil)
+        #expect(player.positionMs(at: 10) == 4000)                // beat 9 at 120 BPM, no grid
+        var meta = TrackMetadata()
+        meta.beatGrid = (0..<16).map { BeatGridEntry(beatInBar: $0 % 4 + 1, bpm: 120, timeMs: 100 + $0 * 500) }
+        player.metadata = meta
+        #expect(player.positionMs(at: 10) == 4100)                // grid offset wins
+        player.precise = DJLink.Position(device: 1, trackLengthSeconds: 60, positionMs: 5000, pitch: 0, effectiveBPM: 120)
+        player.preciseAt = 10
+        #expect(player.positionMs(at: 10.25) == 5250)             // precise + interpolation
+        #expect(player.positionMs(at: 11) == 4100)                // stale precise falls back
+    }
+
+    @Test func stateDetectsTrackChanges() {
+        var state = DJLinkState()
+        var status = DJLink.Status(device: 2, name: "CDJ", trackSourcePlayer: 2, trackSlot: 3, trackType: 1, rekordboxID: 5,
+                                   playState: 3, isPlaying: true, isMaster: false, isSynced: false, isOnAir: false,
+                                   pitch: 0, bpm: 128, beat: 1, beatInBar: 1, barsToCue: nil)
+        #expect(state.apply(.status(status), at: 0) == [2])
+        #expect(state.apply(.status(status), at: 0.2) == [])
+        status.rekordboxID = 6
+        #expect(state.apply(.status(status), at: 0.4) == [2])
+        state.expire(at: 10)
+        #expect(state.players.isEmpty)
+    }
+
+    @Test func timecodeFormatting() {
+        #expect(TimecodeRate.fps25.format(3_723_480) == "01:02:03:12")
+        #expect(TimecodeRate.fps30.format(1_500) == "00:00:01:15")
+        #expect(TimecodeRate.fps24.format(-5) == "00:00:00:00")
+    }
+
+    @Test func triggersFireOnceAndIgnoreSeeks() {
+        var track = ShowTrack(title: "A", artist: "")
+        track.triggers = [TrackTrigger(name: "Drop", timeMs: 10_000, command: "go"),
+                          TrackTrigger(name: "Break", timeMs: 20_000, command: "go seq 2")]
+        var tracker = TriggerTracker()
+        #expect(tracker.update(track: track, positionMs: 9_900).isEmpty)       // first sample only arms
+        #expect(tracker.update(track: track, positionMs: 10_000).map(\.name) == ["Drop"])
+        #expect(tracker.update(track: track, positionMs: 10_025).isEmpty)       // already passed
+        #expect(tracker.update(track: track, positionMs: 25_000).isEmpty)       // seek over Break: no fire
+        #expect(tracker.update(track: track, positionMs: 9_000).isEmpty)        // backwards
+        #expect(tracker.update(track: track, positionMs: 10_010).map(\.name) == ["Drop"]) // plays through again
+        var other = track
+        other.id = UUID()
+        #expect(tracker.update(track: other, positionMs: 10_020).isEmpty)       // new track re-arms
+    }
+
+    @Test func showlistMatchingAndOffsets() {
+        var list = Showlist()
+        list.tracks = [ShowTrack(title: "Sim Acid Loop", artist: "Foton", offsetMs: 0),
+                       ShowTrack(title: "", artist: "", rekordboxID: 77, offsetMs: 3_600_000)]
+        var meta = TrackMetadata()
+        meta.title = "sim acid loop"
+        meta.artist = "FOTON"
+        #expect(list.track(for: meta, rekordboxID: 1)?.offsetMs == 0)
+        #expect(list.track(for: nil, rekordboxID: 77)?.offsetMs == 3_600_000)
+        #expect(list.track(for: nil, rekordboxID: 78) == nil)
+        #expect(list.nextOffsetMs == 7_200_000)
+        #expect(Showlist().nextOffsetMs == 0)
+    }
+
+    @Test func beatClockAlignsToTheBar() {
+        var clock = EffectClock()
+        clock.advance(by: 4.9, speed: 1, bpm: 60)   // 4.9 beats
+        clock.align(toBeatInBar: 1)                 // nearest downbeat: 4
+        #expect(clock.beats == 4)
+        clock.advance(by: 0.6, speed: 1, bpm: 60)   // 4.6
+        clock.align(toBeatInBar: 2)                 // nearest "beat 2": 5
+        #expect(clock.beats == 5)
+    }
+
+    @Test func simulatorEmitsBeatsAndMetadata() {
+        var sim = DJLinkSimulator(time: 0)
+        var state = DJLinkState()
+        var beats = 0
+        for i in 0..<200 {                          // 5 s at 40 Hz
+            for p in sim.packets(at: Double(i) / 40) {
+                state.apply(p, at: Double(i) / 40)
+                if case .beat(let b) = p, b.device == 1 { beats += 1 }
+            }
+        }
+        #expect((10...12).contains(beats))          // 128 BPM ≈ 10.7 beats in 5 s
+        let deck = state.players[1]!
+        #expect(deck.isMaster && deck.isPlaying && !state.players[2]!.isPlaying)
+        let key = deck.trackKey!
+        #expect(sim.metadata(for: key)?.title == "Sim Acid Loop")
+        #expect(sim.metadata(for: key)!.cues.contains { $0.hotCue == 2 && $0.name == "Drop" })
+        #expect(sim.metadata(for: key)!.waveformPreview.count == 400)
+    }
+}
+
+@Suite struct DBServerTests {
+    @Test func messageRoundTrip() throws {
+        let m = DBMessage(transaction: 7, type: 0x4101, arguments: [
+            .number4(1), .number4(12800), .number4(10), .string("Título ñ"), .number4(0), .binary([]), .number4(0x0D),
+        ])
+        var bytes = m.encoded()
+        let decoded = try DBMessage.read { n in
+            defer { bytes.removeFirst(n) }
+            guard bytes.count >= n else { throw DBServerError.connection("eof") }
+            return Array(bytes.prefix(n))
+        }
+        #expect(decoded == m)
+        #expect(bytes.isEmpty)
+    }
+
+    @Test func greetingAndSetupBytes() {
+        #expect(DBField.number4(1).encoded() == [0x11, 0, 0, 0, 1])
+        let setup = DBMessage(transaction: 0xFFFF_FFFE, type: 0, arguments: [.number4(3)]).encoded()
+        #expect(Array(setup.prefix(5)) == [0x11, 0x87, 0x23, 0x49, 0xAE])
+        #expect(Array(setup[10..<13]) == [0x10, 0, 0] && Array(setup[13..<15]) == [0x0F, 1])
+        #expect(Array(setup[15..<20]) == [0x14, 0, 0, 0, 12] && setup[20] == 0x06)
+        #expect(Array(setup.suffix(5)) == [0x11, 0, 0, 0, 3])
+        #expect(DBField.string("A").encoded() == [0x26, 0, 0, 0, 2, 0, 0x41, 0, 0])
+    }
+
+    @Test func metadataItems() {
+        func item(_ type: UInt32, value: UInt32 = 0, label: String = "") -> DBMessage {
+            DBMessage(transaction: 1, type: 0x4101, arguments: [.number4(0), .number4(value), .number4(0), .string(label),
+                                                                 .number4(0), .string(""), .number4(type)])
+        }
+        var t = TrackMetadata()
+        DBParse.metadata(from: [item(0x0004, label: "Acid"), item(0x0007, label: "DJ X"), item(0x000B, value: 360),
+                                item(0x000D, value: 12800), item(0x000F, label: "8A")], into: &t)
+        #expect(t.title == "Acid" && t.artist == "DJ X" && t.durationSeconds == 360 && t.bpm == 128 && t.key == "8A")
+    }
+
+    @Test func blobs() {
+        var grid = [UInt8](repeating: 0, count: 20)
+        grid += [1, 0, 0x00, 0x32, 0x2C, 0x01, 0, 0] + [UInt8](repeating: 0, count: 8)   // beat 1, 128.00, 300 ms
+        let entries = DBParse.beatGrid(grid)
+        #expect(entries == [BeatGridEntry(beatInBar: 1, bpm: 128, timeMs: 300)])
+
+        var cue = [UInt8](repeating: 0, count: 36)
+        cue[1] = 1; cue[2] = 2
+        cue[12] = 150                                   // 150 half-frames = 1 s
+        #expect(DBParse.cues(original: cue) == [DJCue(hotCue: 2, isLoop: false, positionMs: 1000)])
+
+        var ext = [UInt8](repeating: 0, count: 0x60)
+        ext[0] = 0x60; ext[4] = 1; ext[6] = 0
+        ext[12] = 0xE8; ext[13] = 0x03                  // 1000 ms
+        ext[0x48] = 6                                   // comment: 6 bytes = "Hi" + terminator
+        ext[0x4A] = 0x48; ext[0x4C] = 0x69
+        ext[0x4E + 6 + 1] = 255                         // red
+        let parsed = DBParse.cues(extended: ext, count: 1)
+        #expect(parsed.count == 1 && parsed[0].hotCue == 1 && parsed[0].positionMs == 1000 && parsed[0].name == "Hi")
+        #expect(parsed[0].color == [255, 0, 0])
+
+        #expect(DBParse.waveformDetail([UInt8](repeating: 9, count: 19) + [0xE5]) == [0xE5])
+        #expect(DBParse.waveformPreview([UInt8](repeating: 0xFF, count: 900)).count == 400)
+    }
+}

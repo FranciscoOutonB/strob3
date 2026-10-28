@@ -2,21 +2,31 @@ import FotonCore
 import SwiftUI
 
 enum BottomPanel {
-    case faders, presets, phasers, executors, hidden
+    case faders, color, cues, presets, phasers, executors, djlink, hidden
 }
 
 enum StageMode: String, CaseIterable {
     case plan = "Planta"
     case scene = "3D"
+    case patch = "Patch"
     case monitor = "DMX"
+}
+
+/// Right-hand drawer contents.
+enum SideDrawer {
+    case output, remote, addFixtures
+
+    var title: String {
+        switch self {
+        case .output: "Salida DMX"
+        case .remote: "Control remoto"
+        case .addFixtures: "Añadir luminarias"
+        }
+    }
 }
 
 struct ContentView: View {
     @Environment(ShowController.self) private var controller
-    @State private var mode: StageMode = .plan
-    @State private var bottom: BottomPanel = .faders
-    @State private var showOutput = false
-    @State private var showRemote = false
 
     var body: some View {
         NavigationSplitView {
@@ -24,15 +34,22 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
             VStack(spacing: 0) {
-                switch mode {
+                switch controller.stageMode {
                 case .plan: PlanView()
                 case .scene: Stage3DView(controller: controller)
+                case .patch: PatchMatrixView()
                 case .monitor: DMXMonitorView()
                 }
-                switch bottom {
+                switch controller.bottomPanel {
                 case .faders:
                     Divider()
                     InspectorView()
+                case .color:
+                    Divider()
+                    ColorPanel()
+                case .cues:
+                    Divider()
+                    CueSheetPanel()
                 case .presets:
                     Divider()
                     PresetPanel()
@@ -42,6 +59,9 @@ struct ContentView: View {
                 case .executors:
                     Divider()
                     PlaybackPanel()
+                case .djlink:
+                    Divider()
+                    DJLinkPanel()
                 case .hidden:
                     EmptyView()
                 }
@@ -53,47 +73,83 @@ struct ContentView: View {
                 CommandLineBar()
             }
         }
+        .inspector(isPresented: Binding(get: { controller.sideDrawer != nil },
+                                        set: { if !$0 { controller.sideDrawer = nil } })) {
+            DrawerContainer()
+                .inspectorColumnWidth(min: 340, ideal: 420, max: 600)
+        }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Picker("Vista", selection: $mode) {
+                Picker("Vista", selection: Binding(get: { controller.stageMode }, set: { controller.stageMode = $0 })) {
                     ForEach(StageMode.allCases, id: \.self) { Text($0.rawValue) }
                 }
                 .pickerStyle(.segmented)
-                .frame(width: 220)
+                .frame(width: 280)
+                .help("Vista central (⇧⌘P abre Patch)")
             }
             ToolbarItemGroup {
-                PatchToolbarButton()
-                Button { showRemote = true } label: { Label("Control remoto", systemImage: "dot.radiowaves.left.and.right") }
-                    .help("OSC, MIDI y Companion")
-                OutputStatus(showSettings: $showOutput)
-                Picker("Panel", selection: $bottom) {
+                Button { controller.toggleDrawer(.remote) } label: {
+                    Label("Control remoto", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .help("OSC, MIDI y Companion")
+                OutputStatus()
+                Picker("Panel", selection: Binding(get: { controller.bottomPanel }, set: { controller.bottomPanel = $0 })) {
                     Label("Faders", systemImage: "slider.vertical.3").tag(BottomPanel.faders)
+                    Label("Color", systemImage: "paintpalette").tag(BottomPanel.color)
+                    Label("Cues", systemImage: "list.number").tag(BottomPanel.cues)
                     Label("Presets", systemImage: "square.grid.3x2").tag(BottomPanel.presets)
                     Label("Phasers", systemImage: "waveform.path").tag(BottomPanel.phasers)
                     Label("Executors", systemImage: "slider.horizontal.below.square.filled.and.square").tag(BottomPanel.executors)
+                    Label("DJ Link", systemImage: "opticaldiscdrive").tag(BottomPanel.djlink)
                     Label("Ocultar", systemImage: "rectangle.bottomhalf.inset.filled").tag(BottomPanel.hidden)
                 }
                 .pickerStyle(.segmented)
                 .labelStyle(.iconOnly)
-                .help("Panel inferior: faders, presets, phasers, executors u oculto")
+                .help("Cajón inferior: faders, color, cues, presets, phasers, executors, DJ Link u oculto")
             }
         }
-        .sheet(isPresented: $showOutput) { OutputSettingsView() }
-        .sheet(isPresented: $showRemote) { RemoteControlView() }
         .navigationTitle(controller.showName + (controller.hasUnsavedChanges ? " — Editado" : ""))
+    }
+}
+
+/// The right-hand drawer: a header with a close button, then the selected panel.
+struct DrawerContainer: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        if let drawer = controller.sideDrawer {
+            VStack(spacing: 0) {
+                HStack {
+                    Text(drawer.title).font(.headline)
+                    Spacer()
+                    Button { controller.sideDrawer = nil } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(.secondary)
+                        .help("Cerrar el cajón")
+                        .keyboardShortcut(.cancelAction)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                Divider()
+                switch drawer {
+                case .output: OutputSettingsView()
+                case .remote: RemoteControlView()
+                case .addFixtures: AddFixturePanel()
+                }
+            }
+        }
     }
 }
 
 struct OutputStatus: View {
     @Environment(ShowController.self) private var controller
-    @Binding var showSettings: Bool
 
     var body: some View {
         let output = controller.show.output
         let active = output.enabled || output.usbEnabled
         let parts = [output.enabled ? output.proto.rawValue + (output.interface.map { " · \($0)" } ?? "") : nil,
                      output.usbEnabled ? "USB U\(output.usbUniverse)" : nil].compactMap { $0 }
-        Button { showSettings = true } label: {
+        Button { controller.toggleDrawer(.output) } label: {
             HStack(spacing: 6) {
                 Circle()
                     .fill(!active ? Color.secondary : (controller.outputError == nil ? .green : .red))
@@ -107,7 +163,6 @@ struct OutputStatus: View {
 
 struct OutputSettingsView: View {
     @Environment(ShowController.self) private var controller
-    @Environment(\.dismiss) private var dismiss
     @State private var interfaces = NetworkInterface.list()
     @State private var devices = EnttecProOutput.availableDevices()
 
@@ -116,7 +171,15 @@ struct OutputSettingsView: View {
         let output = controller.show.output
         Form {
             Section("Red (Art-Net / sACN)") {
-                Toggle("Enviar por red", isOn: $controller.show.output.enabled)
+                HStack {
+                    Toggle("Enviar por red", isOn: $controller.show.output.enabled)
+                    Spacer()
+                    Button("Actualizar interfaces") {
+                        interfaces = NetworkInterface.list()
+                        devices = EnttecProOutput.availableDevices()
+                    }
+                    .controlSize(.small)
+                }
                 Picker("Interfaz", selection: $controller.show.output.interface) {
                     Text("Automática (la elige el sistema)").tag(String?.none)
                     ForEach(interfaces) { iface in
@@ -213,23 +276,6 @@ struct OutputSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 480)
-        .toolbar {
-            Button("Actualizar interfaces") {
-                interfaces = NetworkInterface.list()
-                devices = EnttecProOutput.availableDevices()
-            }
-            Button("Listo") { dismiss() }
-        }
-        .padding(.bottom)
     }
 }
 
-struct PatchToolbarButton: View {
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        Button { openWindow(id: "patch") } label: { Label("Patch", systemImage: "square.grid.4x3.fill") }
-            .help("Ventana de patch: mueve las luminarias sobre la matriz de cada universo (⇧⌘P)")
-    }
-}

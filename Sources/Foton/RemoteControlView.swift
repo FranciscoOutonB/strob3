@@ -4,7 +4,6 @@ import SwiftUI
 /// OSC, MIDI and Companion settings.
 struct RemoteControlView: View {
     @Environment(ShowController.self) private var controller
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         @Bindable var remote = controller.remote
@@ -73,7 +72,5 @@ struct RemoteControlView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: 560, height: 640)
-        .toolbar { Button("Listo") { dismiss() } }
     }
 }

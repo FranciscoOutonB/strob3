@@ -262,7 +262,6 @@ private struct FaderBank: View {
 
 private struct InfoColumn: View {
     @Environment(ShowController.self) private var controller
-    @Environment(\.openWindow) private var openWindow
     let first: Fixture
     let count: Int
 
@@ -276,13 +275,13 @@ private struct InfoColumn: View {
             if first.mode.has(.red) || first.mode.has(.cyan) {
                 HStack {
                     Text("Color")
-                    Button { openWindow(id: "color") } label: {
+                    Button { controller.bottomPanel = .color } label: {
                         RoundedRectangle(cornerRadius: 4).fill(colorBinding.wrappedValue)
                             .frame(width: 44, height: 20)
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
                     }
                     .buttonStyle(.plain)
-                    .help("Abrir la ventana de color (⇧⌘C)")
+                    .help("Abrir el panel de color (⇧⌘C)")
                 }
             }
             HStack(spacing: 4) {

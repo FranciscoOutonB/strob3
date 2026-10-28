@@ -97,6 +97,31 @@ public struct NetworkInterface: Hashable, Identifiable, Sendable {
         return result.sorted { $0.name < $1.name }
     }
 
+    /// Hardware address of an interface (6 bytes), from its AF_LINK entry.
+    public static func mac(of name: String) -> [UInt8]? {
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return nil }
+        defer { freeifaddrs(head) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let ifa = cursor {
+            defer { cursor = ifa.pointee.ifa_next }
+            guard String(cString: ifa.pointee.ifa_name) == name, let addr = ifa.pointee.ifa_addr,
+                  addr.pointee.sa_family == UInt8(AF_LINK) else { continue }
+            return addr.withMemoryRebound(to: sockaddr_dl.self, capacity: 1) { dl -> [UInt8]? in
+                let length = Int(dl.pointee.sdl_alen)
+                guard length == 6 else { return nil }
+                let offset = Int(dl.pointee.sdl_nlen)
+                return withUnsafeBytes(of: dl.pointee.sdl_data) { raw in
+                    // sdl_data is declared short; the address may run past it, so read from the struct base.
+                    _ = raw
+                    let base = UnsafeRawPointer(dl).advanced(by: MemoryLayout<sockaddr_dl>.offset(of: \.sdl_data)! + offset)
+                    return (0..<6).map { base.load(fromByteOffset: $0, as: UInt8.self) }
+                }
+            }
+        }
+        return nil
+    }
+
     private static func string(_ sa: UnsafeMutablePointer<sockaddr>) -> String {
         sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
             var addr = sin.pointee.sin_addr

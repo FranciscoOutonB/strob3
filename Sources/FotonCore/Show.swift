@@ -16,11 +16,13 @@ public struct Show: Codable, Sendable {
     public var phasers: [Phaser] = []
     /// Tempo for phasers synced to the beat.
     public var bpm = 120.0
+    /// Pro DJ Link time engine: tracks with timecode offsets and triggers.
+    public var showlist = Showlist()
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case fixtures, library, output, stageWidth, stageDepth, markers, cueLists, presets, groups, phasers, bpm
+        case fixtures, library, output, stageWidth, stageDepth, markers, cueLists, presets, groups, phasers, bpm, showlist
     }
 
     /// Keys from shows saved before markers and cue lists.
@@ -42,6 +44,7 @@ public struct Show: Codable, Sendable {
         groups = try c.decodeIfPresent([FixtureGroup].self, forKey: .groups) ?? d.groups
         phasers = try c.decodeIfPresent([Phaser].self, forKey: .phasers) ?? d.phasers
         bpm = try c.decodeIfPresent(Double.self, forKey: .bpm) ?? d.bpm
+        showlist = try c.decodeIfPresent(Showlist.self, forKey: .showlist) ?? d.showlist
 
         if let markers = try c.decodeIfPresent([Marker].self, forKey: .markers), !markers.isEmpty {
             self.markers = markers

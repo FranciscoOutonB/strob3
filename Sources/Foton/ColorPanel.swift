@@ -1,9 +1,9 @@
 import FotonCore
 import SwiftUI
 
-/// Color picker for the selection: hue/saturation wheel, brightness, emitter faders and a swatch library.
-/// Everything writes to the programmer.
-struct ColorWindow: View {
+/// Color picker for the selection, laid out for the bottom panel: hue/saturation wheel, brightness and
+/// emitter faders, and a swatch library. Everything writes to the programmer.
+struct ColorPanel: View {
     @Environment(ShowController.self) private var controller
     @AppStorage("colorUseWhite") private var useWhite = true
     @State private var hexText = ""
@@ -11,70 +11,82 @@ struct ColorWindow: View {
     var body: some View {
         let _ = controller.liveRevision
         let fixtures = controller.selectedFixtures.filter { $0.mode.has(.red) || $0.mode.has(.cyan) }
-        if let color = controller.selectionColor, let first = fixtures.first {
-            let hsb = color.hsb
-            HStack(alignment: .top, spacing: 18) {
-                VStack(spacing: 12) {
-                    HueWheel(hue: hsb.h, saturation: hsb.s, brightness: hsb.b) { h, s in
-                        apply(RGB(hue: h, saturation: s, brightness: max(hsb.b, 0.05)))
+        Group {
+            if let color = controller.selectionColor, let first = fixtures.first {
+                let hsb = color.hsb
+                HStack(alignment: .top, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(fixtures.count == 1 ? first.name : "\(fixtures.count) luminarias").font(.headline).lineLimit(1)
+                        HueWheel(hue: hsb.h, saturation: hsb.s, brightness: hsb.b) { h, s in
+                            apply(RGB(hue: h, saturation: s, brightness: max(hsb.b, 0.05)))
+                        }
+                        .frame(width: 150, height: 150)
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 4).fill(Color(rgb: color)).frame(width: 26, height: 20)
+                                .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
+                            TextField("#RRGGBB", text: $hexText)
+                                .textFieldStyle(.roundedBorder)
+                                .frame(width: 80)
+                                .onSubmit { if let c = RGB(hex: hexText) { apply(c) } }
+                        }
+                        Toggle("Mezclar con blanco", isOn: $useWhite)
+                            .controlSize(.small)
+                            .help("En luminarias RGBW la parte común de R, G y B sale por el emisor blanco: más brillo y mejor calidad de luz")
                     }
-                    .frame(width: 260, height: 260)
-                    HStack {
-                        RoundedRectangle(cornerRadius: 6).fill(Color(rgb: color)).frame(width: 44, height: 28)
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(.secondary.opacity(0.5)))
-                        TextField("#RRGGBB", text: $hexText)
-                            .textFieldStyle(.roundedBorder)
-                            .frame(width: 90)
-                            .onSubmit { if let c = RGB(hex: hexText) { apply(c) } }
-                        Text("H \(Int(hsb.h * 360))° S \(Int(hsb.s * 100))%")
-                            .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                    }
-                    Toggle("Mezclar con blanco (RGBW)", isOn: $useWhite)
-                        .help("En luminarias con emisor blanco, la parte común de R, G y B sale por el blanco: más brillo y mejor calidad de luz")
-                }
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("\(fixtures.count == 1 ? first.name : "\(fixtures.count) luminarias")").font(.headline)
+                    .frame(width: 190, alignment: .leading)
+                    .padding(10)
+                    Divider()
                     HStack(alignment: .top, spacing: 4) {
                         fader("Brillo", value: hsb.b, tint: .gray) { apply(RGB(hue: hsb.h, saturation: hsb.s, brightness: $0)) }
                         fader("Sat.", value: hsb.s, tint: Color(rgb: RGB(hue: hsb.h, saturation: 1, brightness: 1))) {
                             apply(RGB(hue: hsb.h, saturation: $0, brightness: hsb.b))
                         }
-                        Divider().frame(height: 150)
+                        Divider()
                         fader("Rojo", value: color.r, tint: .red) { apply(RGB($0, color.g, color.b)) }
                         fader("Verde", value: color.g, tint: .green) { apply(RGB(color.r, $0, color.b)) }
                         fader("Azul", value: color.b, tint: .blue) { apply(RGB(color.r, color.g, $0)) }
                         ForEach(extraEmitters(first), id: \.self) { kind in emitter(kind, first) }
                     }
-                    .frame(height: 190)
-                    Text("Biblioteca").font(.caption.bold()).foregroundStyle(.secondary)
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(64), spacing: 6), count: 6), spacing: 6) {
-                        ForEach(ColorSwatch.library, id: \.name) { swatch in
-                            Button { apply(swatch.color) } label: {
-                                VStack(spacing: 2) {
-                                    RoundedRectangle(cornerRadius: 5).fill(Color(rgb: swatch.color)).frame(height: 26)
-                                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary.opacity(0.4)))
-                                    Text(swatch.name).font(.system(size: 9)).lineLimit(1)
+                    .padding(10)
+                    .fixedSize(horizontal: true, vertical: false)
+                    Divider()
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
+                            Text("Biblioteca").font(.caption.bold()).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Guardar como preset") { controller.storePreset(.color) }
+                                .controlSize(.small)
+                                .help("Guarda el color de la selección en el pool 4 (Color)")
+                        }
+                        ScrollView {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 60), spacing: 6)], spacing: 6) {
+                                ForEach(ColorSwatch.library, id: \.name) { swatch in
+                                    Button { apply(swatch.color) } label: {
+                                        VStack(spacing: 2) {
+                                            RoundedRectangle(cornerRadius: 5).fill(Color(rgb: swatch.color)).frame(height: 22)
+                                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(.secondary.opacity(0.4)))
+                                            Text(swatch.name).font(.system(size: 9)).lineLimit(1)
+                                        }
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(swatch.name)
                                 }
                             }
-                            .buttonStyle(.plain)
-                            .help(swatch.name)
                         }
                     }
-                    HStack {
-                        Button("Guardar como preset de color") { controller.storePreset(.color) }
-                            .help("Guarda el color de la selección en el pool 4 (Color)")
-                        Button("Clear") { controller.clearProgrammer() }
-                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity)
                 }
+                .onAppear { hexText = color.hex }
+                .onChange(of: color) { _, c in hexText = c.hex }
+            } else {
+                ContentUnavailableView("Sin luminarias de color", systemImage: "paintpalette",
+                                       description: Text("Selecciona luminarias RGB, RGBW o CMY."))
+                    .frame(maxWidth: .infinity)
             }
-            .padding(16)
-            .onAppear { hexText = color.hex }
-            .onChange(of: color) { _, c in hexText = c.hex }
-        } else {
-            ContentUnavailableView("Sin luminarias de color", systemImage: "paintpalette",
-                                   description: Text("Selecciona luminarias RGB, RGBW o CMY."))
-                .frame(width: 420, height: 300)
         }
+        .frame(height: InspectorView.height)
+        .background(.background)
     }
 
     private func apply(_ color: RGB) {
@@ -140,15 +152,4 @@ private struct HueWheel: View {
 
 extension Color {
     init(rgb: RGB) { self.init(red: rgb.r, green: rgb.g, blue: rgb.b) }
-}
-
-/// Opens the color window.
-struct OpenColorButton: View {
-    @Environment(\.openWindow) private var openWindow
-    var label = "Ventana de color"
-
-    var body: some View {
-        Button(label) { openWindow(id: "color") }
-            .keyboardShortcut("c", modifiers: [.command, .shift])
-    }
 }

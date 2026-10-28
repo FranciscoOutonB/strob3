@@ -2,25 +2,30 @@ import AppKit
 import FotonCore
 import SwiftUI
 
-/// Patch editor: the 512 channels of a universe as a matrix, each fixture a run of cells you can drag.
-struct PatchWindow: View {
+/// Patch editor in the center of the main window: the 512 channels of a universe as a matrix,
+/// each fixture a run of cells you can drag. Fixtures can also be dragged in from the patch list.
+struct PatchMatrixView: View {
     @Environment(ShowController.self) private var controller
     @State private var universe = 1
 
     var body: some View {
-        NavigationSplitView {
-            PatchFixtureList(universe: $universe)
-                .navigationSplitViewColumnWidth(min: 230, ideal: 260)
-        } detail: {
-            VStack(spacing: 0) {
-                UniverseTabs(universe: $universe)
-                Divider()
-                UniverseMatrix(universe: universe)
-                Divider()
-                PatchStatusBar(universe: universe)
-            }
+        VStack(spacing: 0) {
+            UniverseTabs(universe: $universe)
+            Divider()
+            UniverseMatrix(universe: universe)
+            Divider()
+            PatchStatusBar(universe: universe)
         }
-        .navigationTitle("Patch")
+        .onAppear { followSelection() }
+        .onChange(of: controller.selectionOrder.first) { _, _ in followSelection() }
+    }
+
+    /// Jump to the universe of the selection when it isn't on the one shown.
+    private func followSelection() {
+        let fixtures = controller.show.fixtures
+        guard let id = controller.selectionOrder.first, let f = fixtures.first(where: { $0.id == id }),
+              !fixtures.contains(where: { $0.universe == universe && controller.selection.contains($0.id) }) else { return }
+        universe = f.universe
     }
 }
 
@@ -262,7 +267,7 @@ private struct PatchStatusBar: View {
             }
             if let message { Text(message).foregroundStyle(.secondary) }
             Spacer()
-            Text("Arrastra bloques para moverlos · ⇧ para sumar a la selección · suelta desde la lista para cambiar de universo")
+            Text("Arrastra bloques para moverlos · ⇧ para sumar a la selección · arrastra desde la lista de la izquierda para cambiar de universo")
                 .font(.caption).foregroundStyle(.secondary)
             Button("Auto-patch selección aquí") {
                 message = controller.autoPatchSelection(universe: universe)
@@ -275,46 +280,5 @@ private struct PatchStatusBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(.bar)
-    }
-}
-
-/// All fixtures, draggable onto the matrix. Clicking one jumps to its universe.
-private struct PatchFixtureList: View {
-    @Environment(ShowController.self) private var controller
-    @Binding var universe: Int
-
-    var body: some View {
-        @Bindable var controller = controller
-        let conflicts = controller.show.addressConflicts()
-        List(selection: $controller.selection) {
-            ForEach(Array(controller.show.fixtures.enumerated()), id: \.element.id) { number, f in
-                HStack(spacing: 6) {
-                    RoundedRectangle(cornerRadius: 3).fill(patchColor(for: f.profile)).frame(width: 10, height: 18)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("\(f.number)  \(f.name)").lineLimit(1)
-                        Text("\(f.mode.name) · \(f.footprint) ch").font(.caption).foregroundStyle(.secondary)
-                    }
-                    Spacer()
-                    Text("\(f.universe).\(f.address)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(conflicts.contains(f.id) ? .red : .secondary)
-                }
-                .tag(f.id)
-                .draggable(f.id.uuidString)
-                .onTapGesture(count: 2) { universe = f.universe }
-            }
-        }
-        .safeAreaInset(edge: .top) {
-            Text("Arrastra a la matriz para patchear. Doble clic para ir a su universo.")
-                .font(.caption).foregroundStyle(.secondary)
-                .padding(.horizontal, 10).padding(.top, 6)
-        }
-        .onChange(of: controller.selectionOrder.first) { _, id in
-            // Follow the selection to its universe when it was made elsewhere.
-            if let id, let f = controller.show.fixtures.first(where: { $0.id == id }),
-               !controller.show.fixtures.contains(where: { $0.universe == universe && controller.selection.contains($0.id) }) {
-                universe = f.universe
-            }
-        }
     }
 }
