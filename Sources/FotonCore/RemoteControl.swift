@@ -17,6 +17,15 @@ public enum RemoteAction: Equatable, Sendable {
     case preset(feature: Int, number: Int)
     case group(Int)
     case command(String)
+    /// Executor flash: full level while held (true = pressed).
+    case flash(list: Int, Bool)
+    /// Executor swap: only this executor's dimmer while held.
+    case swap(list: Int, Bool)
+    case strobe(BeatDivision?)
+    /// nil toggles; momentary buttons send true/false.
+    case blinder(Bool?)
+    case chase(BeatDivision?)
+    case fxOff
     /// The sender wants state feedback.
     case subscribe
 }
@@ -148,6 +157,12 @@ public enum OSC {
         case "master": return level(first).map { .master($0) }
         case "blackout": return .blackout(toggle())
         case "highlight": return .highlight(toggle())
+        case "blinder": return .blinder(toggle())
+        case "strobe", "chase":
+            // Argument: note length (4, 8, 16…); 0 or no argument turns it off.
+            let division = first.flatMap { BeatDivision(denominator: Int($0)) }
+            return parts[1].lowercased() == "strobe" ? .strobe(division) : .chase(division)
+        case "fxoff": return pressed ? .fxOff : nil
         case "goto":
             guard let cue = first else { return nil }
             return .gotoCue(cue, list: m.arguments.dropFirst().first?.number.map { Int($0) })
@@ -167,6 +182,8 @@ public enum OSC {
             case "back": return pressed ? .back(list: n) : nil
             case "off": return pressed ? .off(list: n) : nil
             case "level": return level(first).map { .level(list: n, $0) }
+            case "flash": return .flash(list: n, pressed)
+            case "swap": return .swap(list: n, pressed)
             default: return nil
             }
         default:
@@ -200,6 +217,10 @@ public struct RemoteStatus: Equatable, Sendable {
     public var blackout = false
     public var highlight = false
     public var programmer = 0
+    /// Live FX: note length of the strobe / chase (0 = off) and blinder.
+    public var strobe = 0
+    public var chase = 0
+    public var blinder = false
     /// 1-based number of the selected executor.
     public var selectedList = 1
     public var executors: [Executor] = []
@@ -216,6 +237,9 @@ public struct RemoteStatus: Equatable, Sendable {
             OSCMessage("/foton/state/blackout", [.int(blackout ? 1 : 0)]),
             OSCMessage("/foton/state/highlight", [.int(highlight ? 1 : 0)]),
             OSCMessage("/foton/state/programmer", [.int(Int32(programmer))]),
+            OSCMessage("/foton/state/strobe", [.int(Int32(strobe))]),
+            OSCMessage("/foton/state/chase", [.int(Int32(chase))]),
+            OSCMessage("/foton/state/blinder", [.int(blinder ? 1 : 0)]),
             OSCMessage("/foton/state/list", [.int(Int32(selectedList))]),
             OSCMessage("/foton/state/execs", [.int(Int32(executors.count))]),
         ]
@@ -297,6 +321,9 @@ public enum MIDITarget: Codable, Hashable, Sendable {
     case go, back, off, clear, tap, blackout, highlight, master
     case execGo(Int)
     case execLevel(Int)
+    case execFlash(Int)
+    case execOff(Int)
+    case strobe, blinder, chase
 
     public var label: String {
         switch self {
@@ -310,6 +337,11 @@ public enum MIDITarget: Codable, Hashable, Sendable {
         case .master: "Master"
         case .execGo(let n): "Executor \(n) GO"
         case .execLevel(let n): "Executor \(n) nivel"
+        case .execFlash(let n): "Executor \(n) flash"
+        case .execOff(let n): "Executor \(n) off"
+        case .strobe: "Strobe (mientras se pulsa)"
+        case .blinder: "Blinder (mientras se pulsa)"
+        case .chase: "Chase 1/8 (mientras se pulsa)"
         }
     }
 
@@ -317,6 +349,14 @@ public enum MIDITarget: Codable, Hashable, Sendable {
     public var isContinuous: Bool {
         switch self {
         case .master, .execLevel: true
+        default: false
+        }
+    }
+
+    /// Held buttons: act on press and on release.
+    public var isMomentary: Bool {
+        switch self {
+        case .execFlash, .strobe, .blinder, .chase: true
         default: false
         }
     }
@@ -335,9 +375,62 @@ public struct MIDIMapping: Codable, Hashable, Identifiable, Sendable {
 
 public struct MIDIMap: Codable, Hashable, Sendable {
     public var mappings: [MIDIMapping]
+    /// LED feedback sent back to the controller: note/CC value for lit and unlit buttons.
+    public var feedback = true
+    public var feedbackOn = 127
+    public var feedbackOff = 0
+    /// Channel for feedback messages (nil = the button's own channel). Some controllers pick brightness by channel.
+    public var feedbackChannel: Int?
+    public var name = "Estándar"
 
-    public init(mappings: [MIDIMapping]) {
+    public init(mappings: [MIDIMapping], name: String = "Estándar", feedbackOn: Int = 127, feedbackOff: Int = 0,
+                feedbackChannel: Int? = nil) {
         self.mappings = mappings
+        self.name = name
+        self.feedbackOn = feedbackOn
+        self.feedbackOff = feedbackOff
+        self.feedbackChannel = feedbackChannel
+    }
+
+    private enum CodingKeys: String, CodingKey { case mappings, feedback, feedbackOn, feedbackOff, feedbackChannel, name }
+
+    /// Maps saved before feedback existed decode with the defaults.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mappings = try c.decode([MIDIMapping].self, forKey: .mappings)
+        feedback = try c.decodeIfPresent(Bool.self, forKey: .feedback) ?? true
+        feedbackOn = try c.decodeIfPresent(Int.self, forKey: .feedbackOn) ?? 127
+        feedbackOff = try c.decodeIfPresent(Int.self, forKey: .feedbackOff) ?? 0
+        feedbackChannel = try c.decodeIfPresent(Int.self, forKey: .feedbackChannel)
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Estándar"
+    }
+
+    /// Akai APC mini mk2: faders 1–8 → executors, 9 → master; bottom pad row → executor GO,
+    /// second row → flash, scene buttons → GO, Atrás, Off, Clear, Tap, Blackout, Strobe, Blinder.
+    public static let apcMiniMk2 = MIDIMap(mappings: [
+        MIDIMapping(.master, MIDITrigger(.controller, number: 56)),
+        MIDIMapping(.go, MIDITrigger(.note, number: 112)),
+        MIDIMapping(.back, MIDITrigger(.note, number: 113)),
+        MIDIMapping(.off, MIDITrigger(.note, number: 114)),
+        MIDIMapping(.clear, MIDITrigger(.note, number: 115)),
+        MIDIMapping(.tap, MIDITrigger(.note, number: 116)),
+        MIDIMapping(.blackout, MIDITrigger(.note, number: 117)),
+        MIDIMapping(.strobe, MIDITrigger(.note, number: 118)),
+        MIDIMapping(.blinder, MIDITrigger(.note, number: 119)),
+        MIDIMapping(.chase, MIDITrigger(.note, number: 122)),
+    ] + (1...8).flatMap { n in [
+        MIDIMapping(.execLevel(n), MIDITrigger(.controller, number: 47 + n)),
+        MIDIMapping(.execGo(n), MIDITrigger(.note, number: n - 1)),
+        MIDIMapping(.execFlash(n), MIDITrigger(.note, number: 7 + n)),
+        MIDIMapping(.execOff(n), MIDITrigger(.note, number: 99 + n)),
+    ] }, name: "APC mini mk2", feedbackOn: 21, feedbackOff: 0, feedbackChannel: 7)
+
+    /// Feedback message for a mapping's lit state, or nil if it has no button.
+    public func feedbackMessage(for mapping: MIDIMapping, lit: Bool) -> [UInt8]? {
+        guard feedback, let t = mapping.trigger, !mapping.target.isContinuous else { return nil }
+        let channel = UInt8(min(max((feedbackChannel ?? t.channel) - 1, 0), 15))
+        let value = UInt8(clamping: lit ? feedbackOn : feedbackOff) & 0x7F
+        return [(t.kind == .note ? 0x90 : 0xB0) | channel, UInt8(t.number & 0x7F), value]
     }
 
     /// Notes 60–66 for the main buttons, CC 7 for the master, CC 1–4 / notes 36–39 for executors 1–4. All on channel 1.
@@ -367,6 +460,15 @@ public struct MIDIMap: Codable, Hashable, Sendable {
         }
         // Buttons: note on, or a controller pushed past half.
         let pressed = e.kind == .noteOn || (e.kind == .controlChange && e.value >= 64)
+        if mapping.target.isMomentary {
+            switch mapping.target {
+            case .execFlash(let n): return .flash(list: n, pressed)
+            case .strobe: return .strobe(pressed ? .sixteenth : nil)
+            case .blinder: return .blinder(pressed)
+            case .chase: return .chase(pressed ? .eighth : nil)
+            default: return nil
+            }
+        }
         guard pressed else { return nil }
         switch mapping.target {
         case .go: return .go(list: nil)
@@ -377,7 +479,8 @@ public struct MIDIMap: Codable, Hashable, Sendable {
         case .blackout: return .blackout(nil)
         case .highlight: return .highlight(nil)
         case .execGo(let n): return .go(list: n)
-        case .master, .execLevel: return nil
+        case .execOff(let n): return .off(list: n)
+        case .master, .execLevel, .execFlash, .strobe, .blinder, .chase: return nil
         }
     }
 }

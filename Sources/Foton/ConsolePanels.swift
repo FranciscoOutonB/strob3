@@ -65,6 +65,17 @@ private struct ExecutorStrip: View {
                 }
                 .controlSize(.small)
             }
+            HStack(spacing: 4) {
+                HoldButton(tint: .orange, active: controller.flashing.contains(list.id) && controller.swapping != list.id,
+                           onChange: { controller.setFlash(list.id, $0) }) {
+                    Text("Flash").font(.caption)
+                }
+                .help("Nivel al 100% mientras lo mantienes")
+                HoldButton(tint: .red, active: controller.swapping == list.id, onChange: { controller.setSwap(list.id, $0) }) {
+                    Text("Swap").font(.caption)
+                }
+                .help("Solo este executor mientras lo mantienes")
+            }
             if index != nil, controller.progress(of: list.id) < 1 {
                 ProgressView(value: controller.progress(of: list.id)).frame(width: 96)
             }
@@ -92,12 +103,16 @@ private struct ExecutorStrip: View {
 /// follow later updates of the preset.
 struct PresetPanel: View {
     @Environment(ShowController.self) private var controller
+    @AppStorage("presetFlashMode") private var flashMode = false
 
     var body: some View {
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 10) {
+                Toggle(isOn: $flashMode) { Label("Flash", systemImage: "bolt") }
+                    .toggleStyle(.button)
+                    .help("Modo flash: el preset se ve solo mientras mantienes su botón, sin tocar el programmer")
                 ForEach(FeatureGroup.allCases, id: \.self) { feature in
-                    PresetColumn(feature: feature)
+                    PresetColumn(feature: feature, flashMode: flashMode)
                 }
             }
             .padding(10)
@@ -110,6 +125,7 @@ struct PresetPanel: View {
 private struct PresetColumn: View {
     @Environment(ShowController.self) private var controller
     let feature: FeatureGroup
+    var flashMode = false
     @State private var renaming: Preset?
     @State private var newName = ""
 
@@ -131,18 +147,24 @@ private struct PresetColumn: View {
                         Text("Selecciona y pulsa +").font(.caption2).foregroundStyle(.secondary)
                     }
                     ForEach(Array(pool.enumerated()), id: \.element.id) { n, preset in
-                        Button { controller.applyPreset(preset.id) } label: {
-                            HStack(spacing: 4) {
-                                Text("\(feature.number).\(n + 1)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-                                Text(preset.name).lineLimit(1)
-                                Spacer(minLength: 0)
-                                Text("\(preset.values.count)").font(.caption2).foregroundStyle(.secondary)
-                            }
-                            .frame(maxWidth: .infinity)
+                        let label = HStack(spacing: 4) {
+                            Text("\(feature.number).\(n + 1)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(preset.name).lineLimit(1)
+                            Spacer(minLength: 0)
+                            Text("\(preset.values.count)").font(.caption2).foregroundStyle(.secondary)
                         }
-                        .buttonStyle(.bordered)
-                        .tint(referenced.contains(preset.id) ? .orange : nil)
-                        .help("Aplica a la selección (por referencia)")
+                        .frame(maxWidth: .infinity)
+                        Group {
+                            if flashMode {
+                                HoldButton(tint: .orange, active: controller.flashPresets.contains(preset.id),
+                                           onChange: { controller.setFlashPreset(preset.id, $0) }) { label }
+                            } else {
+                                Button { controller.applyPreset(preset.id) } label: { label }
+                                    .buttonStyle(.bordered)
+                                    .tint(referenced.contains(preset.id) ? .orange : nil)
+                            }
+                        }
+                        .help(flashMode ? "Se ve mientras lo mantienes" : "Aplica a la selección (por referencia)")
                         .contextMenu {
                             Button("Actualizar con la selección") { controller.storePreset(feature, number: n + 1) }
                                 .disabled(controller.selection.isEmpty)

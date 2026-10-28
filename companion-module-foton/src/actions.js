@@ -24,6 +24,31 @@ const switchChoices = [
 	{ id: 'off', label: 'Apagar' },
 ]
 
+const holdOption = {
+	id: 'state',
+	type: 'dropdown',
+	label: 'Estado',
+	default: 'on',
+	choices: [
+		{ id: 'on', label: 'Encender (al pulsar)' },
+		{ id: 'off', label: 'Apagar (al soltar)' },
+	],
+}
+
+const divisionOption = {
+	id: 'division',
+	type: 'dropdown',
+	label: 'Figura',
+	default: 16,
+	choices: [
+		{ id: 0, label: 'Apagado' },
+		{ id: 4, label: '1/4' },
+		{ id: 8, label: '1/8' },
+		{ id: 16, label: '1/16' },
+		{ id: 32, label: '1/32' },
+	],
+}
+
 /** @param {import('./main.js').default} self */
 export function updateActions(self) {
 	const exec = (verb) => async (event) => {
@@ -101,6 +126,34 @@ export function updateActions(self) {
 			options: [{ id: 'number', type: 'number', label: 'Grupo', default: 1, min: 1, max: 999 }],
 			callback: async (event) => self.sendOSC(`/foton/group/${Number(event.options.number)}`),
 		},
+		exec_flash: {
+			name: 'Flash de executor (pon «Encender» al pulsar y «Apagar» al soltar)',
+			options: [{ ...executorOption, min: 1, default: 1, label: 'Executor' }, holdOption],
+			callback: async (event) =>
+				self.sendOSC(`/foton/exec/${Number(event.options.exec)}/flash`, [{ type: 'i', value: event.options.state === 'on' ? 1 : 0 }]),
+		},
+		exec_swap: {
+			name: 'Swap de executor (solo este mientras se mantiene)',
+			options: [{ ...executorOption, min: 1, default: 1, label: 'Executor' }, holdOption],
+			callback: async (event) =>
+				self.sendOSC(`/foton/exec/${Number(event.options.exec)}/swap`, [{ type: 'i', value: event.options.state === 'on' ? 1 : 0 }]),
+		},
+		strobe: {
+			name: 'Strobe en tempo',
+			options: [divisionOption],
+			callback: async (event) => self.sendOSC('/foton/strobe', [{ type: 'i', value: Number(event.options.division) }]),
+		},
+		chase: {
+			name: 'Chase de dimmer en tempo',
+			options: [divisionOption],
+			callback: async (event) => self.sendOSC('/foton/chase', [{ type: 'i', value: Number(event.options.division) }]),
+		},
+		blinder: {
+			name: 'Blinder',
+			options: [{ id: 'mode', type: 'dropdown', label: 'Modo', default: 'on', choices: switchChoices }],
+			callback: onOff('/foton/blinder'),
+		},
+		fx_off: { name: 'Apagar FX (strobe, chase, blinder)', options: [], callback: async () => self.sendOSC('/foton/fxoff', [{ type: 'i', value: 1 }]) },
 		command: {
 			name: 'Comando (línea de comandos)',
 			options: [{ id: 'text', type: 'textinput', label: 'Comando', default: '1 thru 4 at 50' }],

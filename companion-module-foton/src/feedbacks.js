@@ -23,6 +23,27 @@ export function updateFeedbacks(self) {
 			options: [],
 			callback: () => self.state.highlight,
 		},
+		strobe: {
+			name: 'Strobe activo',
+			type: 'boolean',
+			defaultStyle: { bgcolor: combineRgb(240, 240, 240), color: combineRgb(0, 0, 0) },
+			options: [],
+			callback: () => self.state.strobe > 0,
+		},
+		chase: {
+			name: 'Chase activo',
+			type: 'boolean',
+			defaultStyle: amber,
+			options: [],
+			callback: () => self.state.chase > 0,
+		},
+		blinder: {
+			name: 'Blinder activo',
+			type: 'boolean',
+			defaultStyle: { bgcolor: combineRgb(250, 210, 40), color: combineRgb(0, 0, 0) },
+			options: [],
+			callback: () => self.state.blinder,
+		},
 		programmer: {
 			name: 'Programmer con valores',
 			type: 'boolean',

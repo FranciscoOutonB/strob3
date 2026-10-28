@@ -1170,3 +1170,289 @@ final class ManagedBox<T>: @unchecked Sendable {
         #expect(t.colorWaveform.count == t.waveformDetail.count)
     }
 }
+
+@Suite struct LiveFXTests {
+    @Test func strobeGateFollowsDivisionAndDuty() {
+        #expect(LiveFX.gate(beats: 0.0, division: .sixteenth, duty: 0.35) == 1)
+        #expect(LiveFX.gate(beats: 0.1, division: .sixteenth, duty: 0.35) == 0) // 0.4 of a 1/16 step
+        #expect(LiveFX.gate(beats: 0.25, division: .sixteenth, duty: 0.35) == 1)
+        #expect(LiveFX.gate(beats: 0.5, division: .quarter, duty: 0.35) == 0)
+    }
+
+    @Test func chaseLightsOneFixtureAtATime() {
+        var fixtures = (0..<3).map { Fixture(name: "D\($0)", profile: BuiltInLibrary.dimmer) }
+        var fx = LiveFX()
+        fx.chase = .eighth
+        fx.apply(to: &fixtures, beats: 0.5) { $0.state } // second eighth → second fixture
+        #expect(fixtures.map { $0.state[.intensity] } == [0, 1, 0])
+        #expect(LiveFX.chaseStep(beats: 1.5, division: .eighth, count: 3) == 0)
+    }
+
+    @Test func blinderThenStrobe() {
+        var fixtures = [Fixture(name: "D", profile: BuiltInLibrary.dimmer)]
+        var fx = LiveFX()
+        fx.blinder = true
+        fx.strobe = .quarter
+        fx.apply(to: &fixtures, beats: 0.6) { f in
+            var s = f.state
+            s[.intensity] = 1
+            return s
+        }
+        #expect(fixtures[0].state[.intensity] == 0) // blinder lit it, strobe gap darkens it
+    }
+
+    @Test func buildUpSpeedsUp() {
+        #expect(LiveFX.buildUpDivision(progress: 0.2) == nil)
+        #expect(LiveFX.buildUpDivision(progress: 0.6) == .quarter)
+        #expect(LiveFX.buildUpDivision(progress: 0.9) == .sixteenth)
+        #expect(LiveFX.buildUpDivision(progress: 0.99) == .thirtySecond)
+    }
+
+    @Test func fxCommands() throws {
+        #expect(try CommandParser.parse("strobe 16") == [.strobe(.sixteenth)])
+        #expect(try CommandParser.parse("estrobo 1/8") == [.strobe(.eighth)])
+        #expect(try CommandParser.parse("strobe off") == [.strobe(nil)])
+        #expect(try CommandParser.parse("chase") == [.chase(.eighth)])
+        #expect(try CommandParser.parse("blinder") == [.blinder(nil)])
+        #expect(try CommandParser.parse("blinder off") == [.blinder(false)])
+        #expect(try CommandParser.parse("fx off") == [.fxOff])
+        #expect(throws: CommandError.self) { try CommandParser.parse("strobe 3") }
+        // Regular commands still parse.
+        #expect(try CommandParser.parse("go") == [.go(list: nil)])
+    }
+
+    @Test func remoteFlashAndFXActions() {
+        #expect(OSC.action(for: OSCMessage("/foton/exec/2/flash", [.int(1)])) == .flash(list: 2, true))
+        #expect(OSC.action(for: OSCMessage("/foton/exec/2/flash", [.int(0)])) == .flash(list: 2, false))
+        #expect(OSC.action(for: OSCMessage("/foton/strobe", [.float(16)])) == .strobe(.sixteenth))
+        #expect(OSC.action(for: OSCMessage("/foton/strobe", [.int(0)])) == .strobe(nil))
+        #expect(OSC.action(for: OSCMessage("/foton/blinder", [.int(1)])) == .blinder(true))
+    }
+
+    @Test func midiMomentaryButtonsActOnRelease() {
+        let map = MIDIMap.apcMiniMk2
+        let press = MIDIEvent(kind: .noteOn, channel: 1, number: 8, value: 127)   // flash 1
+        let release = MIDIEvent(kind: .noteOff, channel: 1, number: 8, value: 0)
+        #expect(map.action(for: press) == .flash(list: 1, true))
+        #expect(map.action(for: release) == .flash(list: 1, false))
+        #expect(map.action(for: MIDIEvent(kind: .controlChange, channel: 1, number: 48, value: 127)) == .level(list: 1, 1))
+        // GO is not momentary: release does nothing.
+        #expect(map.action(for: MIDIEvent(kind: .noteOff, channel: 1, number: 112, value: 0)) == nil)
+    }
+
+    @Test func midiFeedbackMessages() throws {
+        let map = MIDIMap.apcMiniMk2
+        let go1 = try #require(map.mappings.first { $0.target == .execGo(1) })
+        #expect(map.feedbackMessage(for: go1, lit: true) == [0x96, 0, 21])
+        #expect(map.feedbackMessage(for: go1, lit: false) == [0x96, 0, 0])
+        let fader = try #require(map.mappings.first { $0.target == .master })
+        #expect(map.feedbackMessage(for: fader, lit: true) == nil)
+    }
+
+    @Test func oldMIDIMapsStillDecode() throws {
+        let json = #"{"mappings":[]}"#
+        let map = try JSONDecoder().decode(MIDIMap.self, from: Data(json.utf8))
+        #expect(map.feedback && map.feedbackOn == 127 && map.name == "Estándar")
+    }
+
+    @Test func showlistFXFlagsDefaultOff() throws {
+        let list = try JSONDecoder().decode(Showlist.self, from: Data("{}".utf8))
+        #expect(!list.autoBuildUp && !list.autoDrop)
+    }
+}
+
+@Suite struct TimecodeOutTests {
+    @Test func artTimeCodePacket() {
+        let p = ArtTimeCode.packet(Timecode(hours: 1, minutes: 2, seconds: 3, frames: 4), rate: .fps25)
+        #expect(p.count == 19)
+        #expect(Array(p[0..<8]) == Array("Art-Net".utf8) + [0])
+        #expect(p[8] == 0x00 && p[9] == 0x97)
+        #expect(Array(p[14...]) == [4, 3, 2, 1, 1])
+    }
+
+    @Test func mtcQuarterFramesRoundTrip() {
+        let tc = Timecode(hours: 13, minutes: 45, seconds: 59, frames: 28)
+        let pieces = (0..<8).map { MTC.quarterFrame($0, tc, rate: .fps30)[1] }
+        #expect(MTC.decode(pieces) == tc)
+        #expect(pieces[7] >> 4 == 7)
+        #expect(pieces[7] & 0x06 == 3 << 1) // rate code 30 fps
+        #expect(MTC.fullFrame(tc, rate: .fps30) == [0xF0, 0x7F, 0x7F, 0x01, 0x01, 0x60 | 13, 45, 59, 28, 0xF7])
+    }
+
+    @Test func timecodeFromMs() {
+        let tc = Timecode(ms: 3_723_500, rate: .fps25) // 1:02:03 + 0.5 s
+        #expect(tc == Timecode(hours: 1, minutes: 2, seconds: 3, frames: 12))
+        #expect(Timecode(frame: tc.frameNumber(rate: .fps25), rate: .fps25) == tc)
+    }
+
+    @Test func ltcFrameHasSyncWordAndEvenZeros() {
+        let bits = LTCEncoder.frameBits(Timecode(hours: 10, minutes: 20, seconds: 30, frames: 15), rate: .fps30)
+        #expect(bits.count == 80)
+        let sync = bits[64...].map { $0 ? "1" : "0" }.joined()
+        #expect(sync == "0011111111111101")
+        #expect(bits.filter { !$0 }.count % 2 == 0)
+        // Frame units 5 → bits 0…3 = 1,0,1,0 (LSB first)
+        #expect(Array(bits[0..<4]) == [true, false, true, false])
+    }
+
+    @Test func ltcAudioHasOneFramePerFrameTime() {
+        var encoder = LTCEncoder(sampleRate: 48_000, rate: .fps25)
+        var frames = 0
+        var samples = [Float](repeating: 0, count: 48_000)
+        samples.withUnsafeMutableBufferPointer { buf in
+            encoder.render(into: buf.baseAddress!, count: buf.count) {
+                frames += 1
+                return Timecode(frame: frames, rate: .fps25)
+            }
+        }
+        #expect(frames == 25 || frames == 26)
+        #expect(samples.contains { $0 > 0 } && samples.contains { $0 < 0 })
+    }
+
+    @Test func umpConversion() {
+        #expect(UMP.words([0xF8]) == [0x10F8_0000])
+        #expect(UMP.words([0xF1, 0x23]) == [0x10F1_2300])
+        #expect(UMP.words([0x96, 0, 21]) == [0x2096_0015])
+        let sysex = UMP.words(MTC.fullFrame(Timecode(hours: 1, minutes: 2, seconds: 3, frames: 4), rate: .fps25))
+        #expect(sysex.count == 4) // 8 payload bytes → start packet (6) + end packet (2)
+        #expect(sysex[0] >> 20 == 0x301 && (sysex[0] >> 16) & 0xF == 6)
+        #expect(sysex[2] >> 20 == 0x303 && (sysex[2] >> 16) & 0xF == 2)
+    }
+
+    @Test func midiClockFollowerFindsTempo() {
+        var f = MIDIClockFollower()
+        f.start()
+        var bpm: Double?
+        let interval = 60.0 / 128 / 24
+        for i in 0..<48 { bpm = f.pulse(at: Double(i) * interval) ?? bpm }
+        #expect(abs((bpm ?? 0) - 128) < 0.01)
+        #expect(MIDIClockFollower().isOnBeat == false)
+    }
+
+    @Test func timecodeClockAdvancesAndDetectsJumps() {
+        let clock = TimecodeClock()
+        clock.update(ms: 1000, running: true, rate: .fps25, at: 10)
+        #expect(clock.takeJump())
+        #expect(abs((clock.now(at: 10.5)?.ms ?? 0) - 1500) < 0.001)
+        clock.update(ms: 1500, running: true, rate: .fps25, at: 10.5)
+        #expect(!clock.takeJump())
+        clock.update(ms: 90_000, running: true, rate: .fps25, at: 10.6)
+        #expect(clock.takeJump())
+    }
+}
+
+@Suite struct RDMTests {
+    @Test func packetRoundTripWithChecksum() throws {
+        let uid = RDMUID(manufacturer: 0x4C55, device: 0x0102_0304)
+        let m = RDMMessage(destination: uid, transaction: 7, commandClass: .set, parameter: .dmxStartAddress, data: [0, 42])
+        let bytes = m.bytes
+        #expect(bytes[0] == 0xCC && bytes[2] == 26)
+        #expect(bytes.count == 28)
+        let parsed = try #require(RDMMessage.parse(bytes))
+        #expect(parsed == m)
+        var broken = bytes
+        broken[25] ^= 1
+        #expect(RDMMessage.parse(broken) == nil)
+        #expect(uid.description == "4C55:01020304")
+    }
+
+    @Test func artNetTodData() throws {
+        var b = Array("Art-Net".utf8) + [0, 0x00, 0x81, 0, 14, 1, 1] + [UInt8](repeating: 0, count: 6)
+        b += [0, 0, 0, 0x05, 0, 2, 0, 2] // bind, net 0, response, address 5, total 2, block 0, count 2
+        b += RDMUID(manufacturer: 1, device: 2).bytes + RDMUID(manufacturer: 3, device: 4).bytes
+        let tod = try #require(ArtRDM.parseTodData(b))
+        #expect(tod.portAddress == 5)
+        #expect(tod.uids == [RDMUID(manufacturer: 1, device: 2), RDMUID(manufacturer: 3, device: 4)])
+    }
+
+    @Test func artRdmWrapsWithoutStartCode() throws {
+        let m = RDMMessage(destination: RDMUID(manufacturer: 1, device: 1), transaction: 1,
+                           commandClass: .get, parameter: .deviceInfo)
+        let packet = ArtRDM.rdmPacket(m, portAddress: 0x0103)
+        #expect(packet[9] == 0x83 && packet[21] == 1 && packet[23] == 3)
+        #expect(packet[24] == 0x01) // sub-start code: the 0xCC is dropped
+        #expect(ArtRDM.parseRdmPacket(packet) == m)
+        #expect(ArtRDM.todRequest(portAddresses: [0x0103]).count == 56)
+    }
+
+    @Test func deviceInfo() throws {
+        let data: [UInt8] = [1, 0, 0x12, 0x34, 1, 1, 0, 0, 0, 1, 0, 16, 2, 5, 0, 101, 0, 0, 0]
+        let info = try #require(RDMDeviceInfo(data))
+        #expect(info.model == 0x1234 && info.footprint == 16 && info.personality == 2 && info.startAddress == 101)
+    }
+}
+
+@Suite struct GDTFTests {
+    static let xml = """
+    <?xml version="1.0" encoding="UTF-8"?>
+    <GDTF DataVersion="1.2">
+      <FixtureType Name="Beam" LongName="Test Beam 7R" Manufacturer="Acme">
+        <Geometries><Beam Name="Beam" BeamAngle="3.5"/></Geometries>
+        <DMXModes>
+          <DMXMode Name="Standard">
+            <DMXChannels>
+              <DMXChannel Offset="1,2" Default="32768/2">
+                <LogicalChannel Attribute="Pan">
+                  <ChannelFunction Attribute="Pan" DMXFrom="0/2" PhysicalFrom="-270" PhysicalTo="270"/>
+                </LogicalChannel>
+              </DMXChannel>
+              <DMXChannel Offset="3">
+                <LogicalChannel Attribute="Tilt">
+                  <ChannelFunction Attribute="Tilt" DMXFrom="0/1" PhysicalFrom="-135" PhysicalTo="135"/>
+                </LogicalChannel>
+              </DMXChannel>
+              <DMXChannel Offset="5">
+                <LogicalChannel Attribute="Dimmer"><ChannelFunction Attribute="Dimmer" DMXFrom="0/1"/></LogicalChannel>
+              </DMXChannel>
+              <DMXChannel Offset="6">
+                <LogicalChannel Attribute="Gobo1">
+                  <ChannelFunction Name="Open" DMXFrom="0/1"/>
+                  <ChannelFunction Name="Gobo 1" DMXFrom="10/1"/>
+                </LogicalChannel>
+              </DMXChannel>
+            </DMXChannels>
+          </DMXMode>
+        </DMXModes>
+      </FixtureType>
+    </GDTF>
+    """
+
+    @Test func parsesModesChannelsAndRanges() throws {
+        let p = try GDTFImporter.parse(xml: Data(Self.xml.utf8))
+        #expect(p.manufacturer == "Acme" && p.name == "Test Beam 7R")
+        #expect(p.panRange == 540 && p.tiltRange == 270)
+        #expect(p.beamAngleMin == 3.5)
+        let channels = p.modes[0].channels
+        #expect(channels.map(\.kind) == [.pan, .pan, .tilt, .generic, .intensity, .gobo])
+        #expect(channels[1].fineLevel == 1)
+        #expect(channels[0].defaultValue == 128)
+        #expect(channels[5].ranges.map(\.start) == [0, 10])
+        #expect(channels[5].ranges.first?.end == 9)
+    }
+
+    @Test func readsDescriptionFromStoredZip() throws {
+        let zip = Self.storedZip(name: "description.xml", contents: Data(Self.xml.utf8))
+        let p = try GDTFImporter.load(data: zip)
+        #expect(p.modes.count == 1)
+    }
+
+    @Test func inflatesDeflatedEntries() throws {
+        // "hello hello hello" deflated (raw deflate).
+        let deflated: [UInt8] = [0xCB, 0x48, 0xCD, 0xC9, 0xC9, 0x57, 0xC8, 0x40, 0x90, 0x00]
+        let out = try #require(ZipArchive.inflate(deflated, size: 17))
+        #expect(String(decoding: out, as: UTF8.self) == "hello hello hello")
+    }
+
+    /// A one-file ZIP with no compression.
+    static func storedZip(name: String, contents: Data) -> Data {
+        func u16(_ v: Int) -> [UInt8] { [UInt8(v & 0xFF), UInt8(v >> 8 & 0xFF)] }
+        func u32(_ v: Int) -> [UInt8] { u16(v & 0xFFFF) + u16(v >> 16) }
+        let n = Array(name.utf8), body = [UInt8](contents)
+        let local = u32(0x0403_4B50) + u16(20) + u16(0) + u16(0) + u32(0) + u32(0) + u32(body.count) + u32(body.count)
+            + u16(n.count) + u16(0) + n + body
+        let central = u32(0x0201_4B50) + u16(20) + u16(20) + u16(0) + u16(0) + u32(0) + u32(0) + u32(body.count)
+            + u32(body.count) + u16(n.count) + u16(0) + u16(0) + u16(0) + u16(0) + u32(0) + u32(0) + n
+        let end = u32(0x0605_4B50) + u16(0) + u16(0) + u16(1) + u16(1) + u32(central.count) + u32(local.count) + u16(0)
+        return Data(local + central + end)
+    }
+}

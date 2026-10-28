@@ -104,11 +104,15 @@ public struct Showlist: Codable, Hashable, Sendable {
     public var blocksEnabled = true
     /// One rule per block kind; empty commands do nothing.
     public var phraseRules: [PhraseRule] = PhraseKind.allCases.map { PhraseRule(kind: $0) }
+    /// During an "Up" block, a strobe that speeds up towards the drop.
+    public var autoBuildUp = false
+    /// When a "Chorus" (drop) starts, a one-beat blinder hit.
+    public var autoDrop = false
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case tracks, source, rate, followMasterBPM, triggersEnabled, blocksEnabled, phraseRules
+        case tracks, source, rate, followMasterBPM, triggersEnabled, blocksEnabled, phraseRules, autoBuildUp, autoDrop
     }
 
     /// Fields added later are optional so shows keep opening.
@@ -120,6 +124,8 @@ public struct Showlist: Codable, Hashable, Sendable {
         followMasterBPM = try c.decodeIfPresent(Bool.self, forKey: .followMasterBPM) ?? true
         triggersEnabled = try c.decodeIfPresent(Bool.self, forKey: .triggersEnabled) ?? true
         blocksEnabled = try c.decodeIfPresent(Bool.self, forKey: .blocksEnabled) ?? true
+        autoBuildUp = try c.decodeIfPresent(Bool.self, forKey: .autoBuildUp) ?? false
+        autoDrop = try c.decodeIfPresent(Bool.self, forKey: .autoDrop) ?? false
         let rules = try c.decodeIfPresent([PhraseRule].self, forKey: .phraseRules) ?? []
         // Keep one rule per kind, adding kinds introduced later.
         phraseRules = PhraseKind.allCases.map { kind in rules.first { $0.kind == kind } ?? PhraseRule(kind: kind) }

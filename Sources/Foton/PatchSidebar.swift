@@ -117,7 +117,13 @@ struct AddFixturePanel: View {
                         }
                     }
                 }
-                Button("Importar librería…") { controller.importLibrary() }.padding(8)
+                HStack {
+                    Button("Importar archivo…") { controller.importLibrary() }
+                        .help("GDTF, Open Fixture Library (.json) o perfiles de Foton")
+                    Button("Buscar en OFL…") { controller.sideDrawer = .library }
+                        .help("Busca y descarga perfiles de open-fixture-library.org")
+                }
+                .padding(8)
             }
             .frame(minHeight: 180)
 

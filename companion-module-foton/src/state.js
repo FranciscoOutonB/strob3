@@ -8,6 +8,9 @@ export function emptyState() {
 		master: 1,
 		blackout: false,
 		highlight: false,
+		strobe: 0,
+		chase: 0,
+		blinder: false,
 		programmer: 0,
 		list: 1,
 		execs: 0,
@@ -41,12 +44,15 @@ export function applyStateMessage(state, address, args) {
 			next = Number(value)
 			break
 		case 'programmer':
+		case 'strobe':
+		case 'chase':
 		case 'list':
 		case 'execs':
 			next = Math.round(Number(value))
 			break
 		case 'blackout':
 		case 'highlight':
+		case 'blinder':
 			next = Number(value) !== 0
 			break
 		default:
@@ -65,6 +71,9 @@ export function variableValues(state) {
 		master: Math.round(state.master * 100),
 		blackout: state.blackout ? 'ON' : 'OFF',
 		highlight: state.highlight ? 'ON' : 'OFF',
+		strobe: state.strobe ? `1/${state.strobe}` : 'OFF',
+		chase: state.chase ? `1/${state.chase}` : 'OFF',
+		blinder: state.blinder ? 'ON' : 'OFF',
 		programmer: state.programmer,
 		selected_list: state.list,
 		executors: state.execs,
@@ -87,6 +96,9 @@ export function variableDefinitions(executorCount) {
 		master: { name: 'Grand master (%)' },
 		blackout: { name: 'Blackout (ON/OFF)' },
 		highlight: { name: 'Highlight (ON/OFF)' },
+		strobe: { name: 'Strobe (1/16, OFF…)' },
+		chase: { name: 'Chase (1/8, OFF…)' },
+		blinder: { name: 'Blinder (ON/OFF)' },
 		programmer: { name: 'Luminarias en el programmer' },
 		selected_list: { name: 'Lista seleccionada (número)' },
 		executors: { name: 'Cantidad de executors' },

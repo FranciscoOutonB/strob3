@@ -1,51 +1,17 @@
 import FotonCore
 import SwiftUI
 
-/// Panels of the bottom drawer. Several can be open at once; they stack in this order.
-enum BottomPanel: String, CaseIterable {
-    case faders, color, cues, presets, phasers, executors, djlink
-
-    var title: String {
-        switch self {
-        case .faders: "Faders"
-        case .color: "Color"
-        case .cues: "Cues"
-        case .presets: "Presets"
-        case .phasers: "Phasers"
-        case .executors: "Executors"
-        case .djlink: "DJ Link"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .faders: "slider.vertical.3"
-        case .color: "paintpalette"
-        case .cues: "list.number"
-        case .presets: "square.grid.3x2"
-        case .phasers: "waveform.path"
-        case .executors: "slider.horizontal.below.square.filled.and.square"
-        case .djlink: "opticaldiscdrive"
-        }
-    }
-}
-
-enum StageMode: String, CaseIterable {
-    case plan = "Planta"
-    case scene = "3D"
-    case patch = "Patch"
-    case monitor = "DMX"
-}
-
 /// Right-hand drawer contents.
 enum SideDrawer {
-    case output, remote, addFixtures
+    case output, remote, addFixtures, sync, library
 
     var title: String {
         switch self {
         case .output: "Salida DMX"
         case .remote: "Control remoto"
         case .addFixtures: "Añadir luminarias"
+        case .sync: "Tiempo y sincronía"
+        case .library: "Open Fixture Library"
         }
     }
 }
@@ -59,21 +25,8 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
             VStack(spacing: 0) {
-                // Stage and the open panels share the height; drag the dividers to resize.
-                VSplitView {
-                    Group {
-                        switch controller.stageMode {
-                        case .plan: PlanView()
-                        case .scene: Stage3DView(controller: controller)
-                        case .patch: PatchMatrixView()
-                        case .monitor: DMXMonitorView()
-                        }
-                    }
-                    .frame(minHeight: 180, maxHeight: .infinity)
-                    ForEach(controller.openPanels, id: \.self) { panel in
-                        BottomPanelView(panel: panel)
-                    }
-                }
+                // Drawers stacked vertically, each split into columns; scrolls when they don't fit.
+                WorkspaceView()
                 Divider()
                 CueBar()
                 Divider()
@@ -89,26 +42,30 @@ struct ContentView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
-                Picker("Vista", selection: Binding(get: { controller.stageMode }, set: { controller.stageMode = $0 })) {
-                    ForEach(StageMode.allCases, id: \.self) { Text($0.rawValue) }
+                Picker("Vista", selection: Binding(get: { controller.primaryStage }, set: { $0.map(controller.setStage) })) {
+                    ForEach(PaneKind.stages, id: \.self) { Text($0.title).tag(Optional($0)) }
                 }
                 .pickerStyle(.segmented)
                 .frame(width: 280)
-                .help("Vista central (⇧⌘P abre Patch)")
+                .help("Vista de escenario principal (⇧⌘P abre Patch). Cada celda puede mostrar otra desde su título.")
             }
             ToolbarItemGroup {
                 Button { controller.toggleDrawer(.remote) } label: {
                     Label("Control remoto", systemImage: "dot.radiowaves.left.and.right")
                 }
-                .help("OSC, MIDI y Companion")
+                .help("OSC, MIDI, Companion y control web")
+                Button { controller.toggleDrawer(.sync) } label: {
+                    Label("Sincronía", systemImage: "clock.arrow.2.circlepath")
+                }
+                .help("Timecode de salida (Art-Net, MTC, LTC) y MIDI clock")
                 OutputStatus()
                 ControlGroup {
-                    ForEach(BottomPanel.allCases, id: \.self) { panel in
-                        Toggle(isOn: Binding(get: { controller.openPanels.contains(panel) },
-                                             set: { _ in controller.togglePanel(panel) })) {
+                    ForEach(PaneKind.panels, id: \.self) { panel in
+                        Toggle(isOn: Binding(get: { controller.isVisible(panel) },
+                                             set: { _ in controller.togglePane(panel) })) {
                             Label(panel.title, systemImage: panel.icon)
                         }
-                        .help("\(panel.title): clic para mostrar u ocultar; se apilan. ⌥clic para dejar solo este.")
+                        .help("\(panel.title): clic para mostrar u ocultar en un cajón nuevo. ⌥clic para dejar solo este.")
                     }
                 }
                 .labelStyle(.iconOnly)
@@ -141,6 +98,8 @@ struct DrawerContainer: View {
                 case .output: OutputSettingsView()
                 case .remote: RemoteControlView()
                 case .addFixtures: AddFixturePanel()
+                case .sync: SyncSettingsView()
+                case .library: OFLBrowser()
                 }
             }
         }
@@ -277,51 +236,11 @@ struct OutputSettingsView: View {
                 Text("Compatible con Enttec DMX USB Pro y widgets tipo «Pro». Aparecen como /dev/cu.usbserial-…")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            RDMSection()
             if let error = controller.outputError {
                 Text(error).foregroundStyle(.red)
             }
         }
         .formStyle(.grouped)
-    }
-}
-
-
-/// One panel of the stacked bottom drawer, with a thin title strip.
-struct BottomPanelView: View {
-    @Environment(ShowController.self) private var controller
-    let panel: BottomPanel
-
-    var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Image(systemName: panel.icon).font(.caption2)
-                Text(panel.title).font(.caption2.bold())
-                Spacer()
-                Button { controller.togglePanel(panel) } label: {
-                    Image(systemName: "xmark").frame(width: 18, height: 14).contentShape(Rectangle())
-                }
-                .buttonStyle(.borderless)
-                .font(.caption2)
-                .help("Cerrar este panel")
-            }
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 3)
-            .background(.bar)
-            Group {
-                switch panel {
-                case .faders: InspectorView()
-                case .color: ColorPanel()
-                case .cues: CueSheetPanel()
-                case .presets: PresetPanel()
-                case .phasers: PhaserPanel()
-                case .executors: PlaybackPanel()
-                case .djlink: DJLinkPanel()
-                }
-            }
-            .frame(maxHeight: .infinity, alignment: .top)
-            .clipped()
-        }
-        .frame(minHeight: 120)
     }
 }

@@ -21,6 +21,11 @@ public enum Command: Equatable, Sendable {
     case deleteCue(Double, list: Int?)
     case deletePreset(feature: Int, number: Int)
     case deleteGroup(Int)
+    /// Live effects: strobe/chase at a note length (nil = off), blinder on/off (nil toggles), all off.
+    case strobe(BeatDivision?)
+    case chase(BeatDivision?)
+    case blinder(Bool?)
+    case fxOff
 }
 
 public struct CommandError: Error, Equatable, LocalizedError {
@@ -78,11 +83,39 @@ public enum CommandParser {
     }
 
     public static func parse(_ line: String) throws -> [Command] {
+        if let fx = try parseFX(line) { return [fx] }
         var p = Parser(tokens: try tokenize(line))
         var commands: [Command] = []
         while !p.atEnd { commands.append(contentsOf: try p.clause()) }
         if commands.isEmpty { throw CommandError(message: "Escribe un comando") }
         return commands
+    }
+
+    /// `strobe 16`, `estrobo off`, `chase 8`, `blinder`, `blinder off`, `fx off`.
+    static func parseFX(_ line: String) throws -> Command? {
+        let words = line.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
+        guard let head = words.first else { return nil }
+        let arg = words.count > 1 ? words[1].replacingOccurrences(of: "1/", with: "") : nil
+        func division(_ name: String) throws -> BeatDivision? {
+            guard let arg, !["off", "0", "apagar", "no"].contains(arg) else { return nil }
+            guard let n = Int(arg), let d = BeatDivision(denominator: n) else {
+                throw CommandError(message: "\(name): usa 1, 2, 4, 8, 16 o 32 (p. ej. \(name) 8 = corcheas)")
+            }
+            return d
+        }
+        switch head {
+        case "strobe", "estrobo":
+            return .strobe(words.count == 1 ? .sixteenth : try division("strobe"))
+        case "chase":
+            return .chase(words.count == 1 ? .eighth : try division("chase"))
+        case "blinder", "cegadora":
+            guard let arg else { return .blinder(nil) }
+            return .blinder(!["off", "0", "apagar", "no"].contains(arg))
+        case "fx" where ["off", "apagar", "0"].contains(arg ?? ""):
+            return .fxOff
+        default:
+            return nil
+        }
     }
 
     struct Parser {

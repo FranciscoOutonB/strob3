@@ -140,32 +140,145 @@ final class ShowController {
     }
 
     var grandMaster = 1.0
-    /// Panels open in the bottom drawer, in stacking order. Remembered between launches.
-    private(set) var openPanels: [BottomPanel] = {
-        let saved = UserDefaults.standard.stringArray(forKey: "openPanels") ?? ["faders"]
-        return BottomPanel.allCases.filter { saved.contains($0.rawValue) }
-    }() {
-        didSet { UserDefaults.standard.set(openPanels.map(\.rawValue), forKey: "openPanels") }
-    }
-
-    /// Adds or removes a panel from the stack. With ⌥ it leaves only that panel.
-    func togglePanel(_ panel: BottomPanel) {
-        if NSEvent.modifierFlags.contains(.option) {
-            openPanels = [panel]
-        } else if openPanels.contains(panel) {
-            openPanels.removeAll { $0 == panel }
-        } else {
-            showPanel(panel)
+    /// Workspace drawers (rows), each split into cells. Remembered between launches.
+    private(set) var layout: [LayoutRow] = ShowController.loadLayout() {
+        didSet {
+            if let data = try? JSONEncoder().encode(layout) { UserDefaults.standard.set(data, forKey: "layout") }
         }
     }
 
-    /// Makes sure a panel is open, keeping the others.
-    func showPanel(_ panel: BottomPanel) {
-        guard !openPanels.contains(panel) else { return }
-        openPanels = BottomPanel.allCases.filter { $0 == panel || openPanels.contains($0) }
+    /// Keeps the first drawer fixed on top while the rest scroll under it.
+    var pinFirstRow = UserDefaults.standard.bool(forKey: "pinFirstRow") {
+        didSet { UserDefaults.standard.set(pinFirstRow, forKey: "pinFirstRow") }
     }
-    /// Center view of the main window.
-    var stageMode: StageMode = .plan
+
+    static let defaultLayout = [LayoutRow([.plan]), LayoutRow([.faders])]
+
+    private static func loadLayout() -> [LayoutRow] {
+        if let data = UserDefaults.standard.data(forKey: "layout"),
+           let saved = try? JSONDecoder().decode([LayoutRow].self, from: data) {
+            return saved
+        }
+        // Earlier versions: the stage on top and the stacked panels below.
+        let panels = (UserDefaults.standard.stringArray(forKey: "openPanels") ?? ["faders"]).compactMap(PaneKind.init)
+        return [LayoutRow([.plan])] + panels.map { LayoutRow([$0]) }
+    }
+
+    func isVisible(_ kind: PaneKind) -> Bool {
+        layout.contains { $0.cells.contains { $0.kind == kind } }
+    }
+
+    /// The stage view shown first in the workspace (what the toolbar picker switches).
+    var primaryStage: PaneKind? {
+        layout.lazy.flatMap(\.cells).first { $0.kind.isStage }?.kind
+    }
+
+    /// Switches the first stage cell to `kind`, or adds a drawer on top for it.
+    func setStage(_ kind: PaneKind) {
+        for r in layout.indices {
+            if let c = layout[r].cells.firstIndex(where: { $0.kind.isStage }) {
+                layout[r].cells[c].kind = kind
+                return
+            }
+        }
+        layout.insert(LayoutRow([kind]), at: 0)
+    }
+
+    /// Toolbar toggle: shows the panel in a new drawer at the bottom, or removes it.
+    /// With ⌥ it leaves only that panel (stage views stay).
+    func togglePane(_ kind: PaneKind) {
+        if NSEvent.modifierFlags.contains(.option) {
+            updateLayout { rows in
+                for r in rows.indices { rows[r].cells.removeAll { !$0.kind.isStage } }
+            }
+            showPane(kind)
+        } else if isVisible(kind) {
+            updateLayout { rows in
+                for r in rows.indices { rows[r].cells.removeAll { $0.kind == kind } }
+            }
+        } else {
+            showPane(kind)
+        }
+    }
+
+    /// Makes sure a view is somewhere in the workspace, adding a drawer at the bottom if needed.
+    func showPane(_ kind: PaneKind) {
+        guard !isVisible(kind) else { return }
+        layout.append(LayoutRow([kind]))
+    }
+
+    func setKind(_ cellID: UUID, _ kind: PaneKind) {
+        guard let (r, c) = cellIndex(cellID) else { return }
+        layout[r].cells[c].kind = kind
+    }
+
+    /// Adds a cell to the right of `cellID`, showing a panel that isn't visible yet.
+    func splitColumn(after cellID: UUID) {
+        guard let (r, c) = cellIndex(cellID) else { return }
+        layout[r].cells.insert(LayoutCell(kind: unusedPanel()), at: c + 1)
+    }
+
+    func addRow(after rowID: UUID) {
+        let index = layout.firstIndex { $0.id == rowID }.map { $0 + 1 } ?? layout.count
+        layout.insert(LayoutRow([unusedPanel()]), at: index)
+    }
+
+    func closeCell(_ cellID: UUID) {
+        guard let (r, c) = cellIndex(cellID) else { return }
+        updateLayout { $0[r].cells.remove(at: c) }
+    }
+
+    /// Moves a cell within its drawer, or into the drawer above/below (creating one past the edges).
+    func moveCell(_ cellID: UUID, _ direction: MoveDirection) {
+        guard let (r, c) = cellIndex(cellID) else { return }
+        updateLayout { rows in
+            switch direction {
+            case .left where c > 0: rows[r].cells.swapAt(c, c - 1)
+            case .right where c < rows[r].cells.count - 1: rows[r].cells.swapAt(c, c + 1)
+            case .up, .down:
+                let cell = rows[r].cells[c]
+                if rows[r].cells.count == 1 && (direction == .up ? r == 0 : r == rows.count - 1) { return }
+                rows[r].cells.remove(at: c)
+                let target = direction == .up ? r - 1 : r + 1
+                if rows.indices.contains(target) {
+                    rows[target].cells.insert(cell, at: min(c, rows[target].cells.count))
+                } else {
+                    var row = LayoutRow([cell.kind])
+                    row.cells = [cell]
+                    rows.insert(row, at: direction == .up ? 0 : rows.count)
+                }
+            default: break
+            }
+        }
+    }
+
+    func setRowHeight(_ rowID: UUID, _ height: Double) {
+        guard let r = layout.firstIndex(where: { $0.id == rowID }) else { return }
+        layout[r].height = max(LayoutRow.minHeight, height.rounded())
+    }
+
+    func resetLayout() {
+        layout = Self.defaultLayout
+    }
+
+    /// Edits the layout in one change and drops drawers left empty.
+    private func updateLayout(_ edit: (inout [LayoutRow]) -> Void) {
+        var rows = layout
+        edit(&rows)
+        rows.removeAll { $0.cells.isEmpty }
+        layout = rows
+    }
+
+    private func cellIndex(_ cellID: UUID) -> (Int, Int)? {
+        for (r, row) in layout.enumerated() {
+            if let c = row.cells.firstIndex(where: { $0.id == cellID }) { return (r, c) }
+        }
+        return nil
+    }
+
+    private func unusedPanel() -> PaneKind {
+        PaneKind.panels.first { !isVisible($0) } ?? .faders
+    }
     /// Right-hand drawer, if open.
     var sideDrawer: SideDrawer?
 
@@ -227,6 +340,23 @@ final class ShowController {
 
     /// OSC / MIDI / Companion control.
     @ObservationIgnored let remote = RemoteControl()
+    /// Timecode out (ArtTimeCode, MTC, LTC) and MIDI clock.
+    @ObservationIgnored let sync = SyncService()
+
+    /// Strobe, blinder and chase on top of everything.
+    var liveFX = LiveFX()
+    /// Executors held at full by their Flash button, and the one soloed by Swap.
+    var flashing: Set<UUID> = []
+    var swapping: UUID?
+    /// Presets shown while their button is held.
+    var flashPresets: Set<UUID> = []
+    /// Executors a Flash started from off (released again when the button is let go).
+    @ObservationIgnored var flashStarted: Set<UUID> = []
+    @ObservationIgnored private var dropUntilBeat = -1.0
+    @ObservationIgnored private var buildUp: BeatDivision?
+    @ObservationIgnored private var lastBlockKind: PhraseKind?
+    @ObservationIgnored private var timecodeMs: Int?
+    @ObservationIgnored private var timecodeRunning = false
     /// Pro DJ Link players and the time engine that follows them.
     @ObservationIgnored let djlink = DJLinkService()
     @ObservationIgnored private var triggerTracker = TriggerTracker()
@@ -336,7 +466,14 @@ final class ShowController {
         if storage.markers.contains(where: { $0.spatial.effect != .none }) { moved = true }
 
         runTimeEngine(uiFrame: liveTicks % 4 == 0)
-        mixedFixtures = Mixer.mix(storage.fixtures, playbacks: Array(playbacks.values), time: time)
+        var mixing = Array(playbacks.values)
+        if !flashing.isEmpty || swapping != nil {
+            for i in mixing.indices {
+                if flashing.contains(mixing[i].listID) { mixing[i].level = 1 }
+                if let solo = swapping, solo != mixing[i].listID { mixing[i].level = 0 }
+            }
+        }
+        mixedFixtures = Mixer.mix(storage.fixtures, playbacks: mixing, time: time)
         let previous = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         var composed = Composer.compose(base: mixedFixtures, programmer: programmerStorage, presets: storage.presetPool,
                                         phasers: storage.phasers, markers: markerPositions, time: clock.seconds, beats: clock.beats,
@@ -346,9 +483,12 @@ final class ShowController {
                 composed[i].state = Self.openWhite(composed[i], from: composed[i].state)
             }
         }
+        applyLiveFX(&composed)
         moved = composed != outputFixtures || moved
         outputFixtures = composed
         let rendered = DMXRenderer.render(composed, grandMaster: grandMaster, blackout: blackout)
+        sync.update(ms: timecodeMs, running: timecodeRunning, rate: storage.showlist.rate,
+                    beats: clock.beats, bpm: storage.bpm, output: storage.output)
 
         // A list finishing its fade changes what the cue bar shows.
         let fading = Set(playbacks.values.filter { $0.isFading(at: time) }.map(\.listID))
@@ -388,11 +528,18 @@ final class ShowController {
     }
 
     private func runTimeEngine(uiFrame: Bool) {
-        guard djlink.isActive else { return }
+        guard djlink.isActive else {
+            timecodeMs = nil
+            return
+        }
         djlink.tick()
         let player = timeSourcePlayer
         let position = player?.positionMs(at: djlink.now)
         let track = player.flatMap { storage.showlist.track(for: $0.metadata, rekordboxID: $0.status?.rekordboxID) }
+        timecodeMs = position.map { (track?.offsetMs ?? 0) + $0 }
+        timecodeRunning = player?.isPlaying == true
+        updatePhraseFX(block: position.flatMap { player?.metadata?.structure?.phrase(at: $0) }, position: position,
+                       playing: timecodeRunning)
         if storage.showlist.triggersEnabled {
             for trigger in triggerTracker.update(track: track, positionMs: position) {
                 runCommand(trigger.command)
@@ -425,6 +572,64 @@ final class ShowController {
         if player?.trackKey != lastTimeSourceKey {
             lastTimeSourceKey = player?.trackKey
             structureRevision &+= 1 // the showlist panel follows the playing track
+        }
+    }
+
+    /// Automatic build-up strobe during "Up" blocks and a blinder hit when the drop ("Chorus") lands.
+    private func updatePhraseFX(block: SongPhrase?, position: Int?, playing: Bool) {
+        let list = storage.showlist
+        if list.autoBuildUp, playing, let b = block, b.kind == .up, let pos = position, b.endMs > b.startMs {
+            buildUp = LiveFX.buildUpDivision(progress: Double(pos - b.startMs) / Double(b.endMs - b.startMs))
+        } else {
+            buildUp = nil
+        }
+        if list.autoDrop, playing, block?.kind == .chorus, let last = lastBlockKind, last != .chorus {
+            dropUntilBeat = clock.beats + 1
+        }
+        lastBlockKind = block?.kind
+    }
+
+    /// Held presets, then strobe / blinder / chase (manual or automatic).
+    private func applyLiveFX(_ fixtures: inout [Fixture]) {
+        if !flashPresets.isEmpty {
+            let index = Dictionary(fixtures.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
+            let pool = storage.presetPool
+            for id in flashPresets {
+                for (fixtureID, values) in pool[id]?.values ?? [:] {
+                    guard let i = index[fixtureID] else { continue }
+                    fixtures[i].state = values.applied(to: fixtures[i].state)
+                }
+            }
+        }
+        var fx = liveFX
+        if fx.strobe == nil { fx.strobe = buildUp }
+        if clock.beats < dropUntilBeat { fx.blinder = true }
+        guard fx.isActive else { return }
+        fx.apply(to: &fixtures, beats: clock.beats) { Self.openWhite($0, from: $0.state) }
+    }
+
+    /// Incoming MIDI clock: follows its tempo and beat when enabled.
+    func midiClock(bpm: Double?, beat: Bool, running: Bool) {
+        sync.clockIncoming(bpm: running ? bpm ?? sync.incomingClockBPM : nil)
+        guard sync.midiClockIn, running else { return }
+        if let bpm { storage.bpm = (bpm * 10).rounded() / 10 }
+        if beat { clock.alignBeat() }
+    }
+
+    /// Whether a controller button mapped to `target` should be lit.
+    func isLit(_ target: MIDITarget) -> Bool {
+        func active(_ n: Int) -> Bool { listID(number: n).map { cueIndex(of: $0) != nil } ?? false }
+        switch target {
+        case .go: return selectedList.map { cueIndex(of: $0.id) != nil } ?? false
+        case .tap: return clock.beats - clock.beats.rounded(.down) < 0.25
+        case .blackout: return blackout
+        case .highlight: return highlight
+        case .execGo(let n): return active(n)
+        case .execFlash(let n): return listID(number: n).map { flashing.contains($0) } ?? false
+        case .strobe: return liveFX.strobe != nil
+        case .blinder: return liveFX.blinder
+        case .chase: return liveFX.chase != nil
+        case .back, .off, .clear, .master, .execLevel, .execOff: return false
         }
     }
 
@@ -1299,6 +1504,18 @@ final class ShowController {
             guard storage.groups.indices.contains(n - 1) else { throw fail("No existe el grupo \(n)") }
             deleteGroup(storage.groups[n - 1].id)
             return "Grupo \(n) borrado"
+        case .strobe(let division):
+            setStrobe(division)
+            return division.map { "Strobe \($0.label)" } ?? "Strobe apagado"
+        case .chase(let division):
+            setChase(division)
+            return division.map { "Chase \($0.label)" } ?? "Chase apagado"
+        case .blinder(let on):
+            liveFX.blinder = on ?? !liveFX.blinder
+            return liveFX.blinder ? "Blinder" : "Blinder apagado"
+        case .fxOff:
+            fxOff()
+            return "FX apagados"
         }
     }
 
@@ -1306,22 +1523,25 @@ final class ShowController {
 
     func importLibrary() {
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.json]
+        panel.allowedContentTypes = [.json] + [UTType(filenameExtension: "gdtf")].compactMap { $0 }
         panel.allowsMultipleSelection = true
-        panel.message = "Elige perfiles de Open Fixture Library (.json) o perfiles exportados por Foton"
+        panel.message = "Elige perfiles GDTF (.gdtf), de Open Fixture Library (.json) o exportados por Foton"
         guard panel.runModal() == .OK else { return }
         var errors: [String] = []
         for url in panel.urls {
             do {
-                for profile in try LibraryImporter.load(url: url) {
-                    show.library.removeAll { $0.id == profile.id }
-                    show.library.append(profile)
-                }
+                for profile in try LibraryImporter.load(url: url) { addToLibrary(profile) }
             } catch {
                 errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
             }
         }
         if !errors.isEmpty { alert("Algunos archivos no se importaron", errors.joined(separator: "\n")) }
+    }
+
+    /// Adds a profile to the show's library, replacing an older copy of the same fixture.
+    func addToLibrary(_ profile: FixtureProfile) {
+        show.library.removeAll { $0.id == profile.id }
+        show.library.append(profile)
     }
 
     func exportProfile(_ profile: FixtureProfile) {

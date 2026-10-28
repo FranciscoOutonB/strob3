@@ -61,11 +61,32 @@ export function updatePresets(self) {
 		presetButtons.push(id)
 	}
 
+	// Hold buttons: on while pressed, off on release.
+	const hold = (name, text, actionId, down, up, feedbackId, bgcolor) => ({
+		type: 'simple',
+		name,
+		style: { text, size: 'auto', color: white, bgcolor: dark },
+		steps: [{ down: [{ actionId, options: down }], up: [{ actionId, options: up }] }],
+		feedbacks: feedbackId ? [{ feedbackId, options: {}, style: { bgcolor, color: black } }] : [],
+	})
+	presets.fx_strobe = hold('Strobe 1/16 (mantener)', 'STROBE', 'strobe', { division: 16 }, { division: 0 }, 'strobe', white)
+	presets.fx_blinder = hold('Blinder (mantener)', 'BLINDER', 'blinder', { mode: 'on' }, { mode: 'off' }, 'blinder', combineRgb(250, 210, 40))
+	presets.fx_chase = hold('Chase 1/8 (mantener)', 'CHASE', 'chase', { division: 8 }, { division: 0 }, 'chase', combineRgb(230, 150, 20))
+	presets.fx_off = button('Apagar FX', 'FX\\nOFF', 'fx_off')
+	const fx = ['fx_strobe', 'fx_blinder', 'fx_chase', 'fx_off']
+	for (let n = 1; n <= 8; n++) {
+		const id = `exec_${n}_flash`
+		presets[id] = hold(`Executor ${n} flash`, `FLASH\\n$(${label}:exec_${n}_name)`, 'exec_flash',
+			{ exec: n, state: 'on' }, { exec: n, state: 'off' }, null)
+		fx.push(id)
+	}
+
 	self.setPresetDefinitions(
 		[
 			{ id: 'playback', name: 'Reproducción', definitions: playback },
 			{ id: 'executors', name: 'Executors', definitions: executors },
 			{ id: 'presets', name: 'Presets de color', definitions: presetButtons },
+			{ id: 'fx', name: 'FX en vivo y flash', definitions: fx },
 		],
 		presets,
 	)

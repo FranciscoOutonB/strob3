@@ -3,11 +3,13 @@ import Foundation
 public enum LibraryImportError: LocalizedError {
     case notJSON
     case noModes(String)
+    case notGDTF
 
     public var errorDescription: String? {
         switch self {
         case .notJSON: "El archivo no es JSON válido."
         case .noModes(let name): "\(name): no tiene modos compatibles."
+        case .notGDTF: "El archivo no es un GDTF válido (description.xml no encontrado o ilegible)."
         }
     }
 }
@@ -16,6 +18,7 @@ public enum LibraryImportError: LocalizedError {
 public enum LibraryImporter {
     public static func load(url: URL) throws -> [FixtureProfile] {
         let data = try Data(contentsOf: url)
+        if url.pathExtension.lowercased() == "gdtf" { return [try GDTFImporter.load(data: data)] }
         // Foton's own format: a single profile or an array of profiles.
         if let profiles = try? JSONDecoder().decode([FixtureProfile].self, from: data) { return profiles }
         if let profile = try? JSONDecoder().decode(FixtureProfile.self, from: data) { return [profile] }
@@ -24,7 +27,7 @@ public enum LibraryImporter {
         return [try OFLImporter.parse(data: data, manufacturerHint: prettify(folder))]
     }
 
-    static func prettify(_ key: String) -> String {
+    public static func prettify(_ key: String) -> String {
         key.split(separator: "-").map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined(separator: " ")
     }
 }

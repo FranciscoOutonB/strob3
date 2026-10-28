@@ -5,6 +5,9 @@ import SwiftUI
 struct RemoteControlView: View {
     @Environment(ShowController.self) private var controller
 
+    static let extraTargets: [MIDITarget] = [.strobe, .blinder, .chase]
+        + (1...8).flatMap { [MIDITarget.execGo($0), .execLevel($0), .execFlash($0), .execOff($0)] }
+
     var body: some View {
         @Bindable var remote = controller.remote
         let ips = NetworkInterface.list()
@@ -31,6 +34,8 @@ struct RemoteControlView: View {
                     /foton/goto cue [lista] · /foton/preset/F/N · /foton/group/N
                     /foton/master (0–1) · /foton/bpm · /foton/blackout [0|1] · /foton/highlight [0|1]
                     /foton/cmd "1 thru 4 at 50" (cualquier comando)
+                    /foton/exec/N/flash [1|0] · /foton/exec/N/swap [1|0] (mientras se mantiene)
+                    /foton/strobe 16 · /foton/chase 8 (0 apaga) · /foton/blinder [0|1] · /foton/fxoff
                     Feedback: Foton responde a cada cliente con /foton/state/… (cue, bpm, niveles…).
                     """)
                     .font(.caption.monospaced())
@@ -61,7 +66,55 @@ struct RemoteControlView: View {
                             .disabled(mapping.trigger == nil)
                     }
                 }
-                Button("Restaurar mapeo por defecto") { remote.resetMIDIMap() }
+                HStack {
+                    Menu("Añadir control") {
+                        ForEach(Self.extraTargets.filter { t in !remote.midiMap.mappings.contains { $0.target == t } }, id: \.self) { t in
+                            Button(t.label) {
+                                remote.midiMap.mappings.append(MIDIMapping(t, nil))
+                                remote.learning = t
+                            }
+                        }
+                    }
+                    .fixedSize()
+                    Menu("Plantilla") {
+                        Button("Estándar (notas 60–66, CC 1–4 y 7)") { remote.loadMIDIPreset(.standard) }
+                        Button("Akai APC mini mk2") { remote.loadMIDIPreset(.apcMiniMk2) }
+                    }
+                    .fixedSize()
+                    Spacer()
+                    Text(remote.midiMap.name).foregroundStyle(.secondary)
+                }
+                Toggle("Feedback a los LEDs del controlador", isOn: $remote.midiMap.feedback)
+                if remote.midiMap.feedback {
+                    HStack {
+                        LabeledContent("Encendido") {
+                            TextField("", value: $remote.midiMap.feedbackOn, format: .number).frame(width: 44)
+                        }
+                        LabeledContent("Apagado") {
+                            TextField("", value: $remote.midiMap.feedbackOff, format: .number).frame(width: 44)
+                        }
+                        LabeledContent("Canal") {
+                            TextField("igual", value: $remote.midiMap.feedbackChannel, format: .number).frame(width: 44)
+                        }
+                    }
+                    TextField("Solo a dispositivos que contengan…", text: $remote.midiFeedbackDevice)
+                    Text("Los botones se encienden con el estado de Foton (executor activo, flash, blackout, strobe…). Los valores son la velocidad de nota: en controladores con pads de color eligen el color.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Section("Control web") {
+                Toggle("Servir página de control para el teléfono", isOn: $remote.webEnabled)
+                LabeledContent("Puerto") {
+                    TextField("", value: $remote.webPort, format: .number.grouping(.never)).frame(width: 70)
+                }
+                if remote.webEnabled {
+                    ForEach(WebRemote.urls(port: remote.webPort), id: \.self) { url in
+                        Link(url, destination: URL(string: url)!)
+                    }
+                    Text("Ábrela desde el navegador de un teléfono en la misma red: GO, executors con flash, tap, strobe, blinder, master y línea de comandos.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if let error = remote.web.error { Text(error).foregroundStyle(.red) }
             }
             Section("Bitfocus Companion") {
                 Text("Instala el módulo de la carpeta «companion-module-foton» del proyecto en Companion (modo desarrollador) y apúntalo a la IP de este Mac y al puerto OSC. Trae acciones, feedbacks, variables y presets para Stream Deck.")

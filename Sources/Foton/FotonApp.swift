@@ -67,16 +67,16 @@ struct FotonApp: App {
                 Button("Grabar cue") { controller.storeCue() }.keyboardShortcut("r")
                 Button("Off lista seleccionada") { controller.off() }
                 Divider()
-                Button("Hoja de cues") { controller.showPanel(.cues) }.keyboardShortcut("e", modifiers: [.command, .shift])
-                Button("DJ Link") { controller.showPanel(.djlink) }.keyboardShortcut("j", modifiers: [.command, .shift])
+                Button("Hoja de cues") { controller.showPane(.cues) }.keyboardShortcut("e", modifiers: [.command, .shift])
+                Button("DJ Link") { controller.showPane(.djlink) }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("Tap tempo") { controller.tap() }.keyboardShortcut("t", modifiers: [.command, .option])
             }
             CommandMenu("Luminarias") {
-                Button("Patch") { controller.stageMode = .patch }.keyboardShortcut("p", modifiers: [.command, .shift])
+                Button("Patch") { controller.setStage(.patch) }.keyboardShortcut("p", modifiers: [.command, .shift])
                 Button("Añadir luminarias") { controller.toggleDrawer(.addFixtures) }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Salida DMX") { controller.toggleDrawer(.output) }
                 Button("Control remoto") { controller.toggleDrawer(.remote) }
-                Button("Color") { controller.showPanel(.color) }
+                Button("Color") { controller.showPane(.color) }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
                 Button("Importar librería…") { controller.importLibrary() }.keyboardShortcut("i")
                 Divider()

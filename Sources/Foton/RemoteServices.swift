@@ -43,14 +43,58 @@ final class RemoteControl {
     init() {
         midi.onEvent = { [weak self] event in self?.handle(event) }
         midi.onSourcesChanged = { [weak self] names in self?.midiSources = names }
+        midi.onClock = { [weak self] bpm, beat, running in self?.controller?.midiClock(bpm: bpm, beat: beat, running: running) }
         feedbackTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sendFeedback() }
+            MainActor.assumeIsolated {
+                self?.sendFeedback()
+                self?.sendMIDIFeedback()
+            }
         }
     }
 
     func start() {
         restartOSC()
         midi.setEnabled(midiEnabled)
+        web.controller = controller
+        web.setEnabled(webEnabled, port: webPort)
+    }
+
+    // MARK: Web remote
+
+    var webEnabled = UserDefaults.standard.bool(forKey: "webEnabled") {
+        didSet { UserDefaults.standard.set(webEnabled, forKey: "webEnabled"); web.setEnabled(webEnabled, port: webPort) }
+    }
+    var webPort = UserDefaults.standard.object(forKey: "webPort") as? Int ?? 8080 {
+        didSet { UserDefaults.standard.set(webPort, forKey: "webPort"); web.setEnabled(webEnabled, port: webPort) }
+    }
+    @ObservationIgnored let web = WebRemote()
+
+    // MARK: MIDI feedback
+
+    @ObservationIgnored private var litState: [MIDITarget: Bool] = [:]
+
+    /// Lights the controller's buttons to match Foton's state (only what changed).
+    private func sendMIDIFeedback() {
+        guard midiEnabled, midiMap.feedback, let controller else {
+            litState = [:]
+            return
+        }
+        for mapping in midiMap.mappings where mapping.trigger != nil && !mapping.target.isContinuous {
+            let lit = controller.isLit(mapping.target)
+            guard litState[mapping.target] != lit, let message = midiMap.feedbackMessage(for: mapping, lit: lit) else { continue }
+            litState[mapping.target] = lit
+            MIDIOutput.shared.sendToDevices(message, filter: midiFeedbackDevice)
+        }
+    }
+
+    /// Only send feedback to destinations whose name contains this (empty = every device).
+    var midiFeedbackDevice = UserDefaults.standard.string(forKey: "midiFeedbackDevice") ?? "" {
+        didSet { UserDefaults.standard.set(midiFeedbackDevice, forKey: "midiFeedbackDevice"); litState = [:] }
+    }
+
+    func loadMIDIPreset(_ map: MIDIMap) {
+        midiMap = map
+        litState = [:]
     }
 
     private static func loadMap() -> MIDIMap {
@@ -137,6 +181,7 @@ final class RemoteControl {
         lastActivity = "MIDI \(event.kind == .controlChange ? "CC" : "nota") \(event.number) = \(event.value) (canal \(event.channel))"
         guard let action = midiMap.action(for: event) else { return }
         controller?.perform(action)
+        litState = [:] // re-send lights: some controllers change a pad's LED when it's pressed
     }
 
     func resetMIDIMap() {
@@ -175,6 +220,14 @@ extension ShowController {
             let groups = show.groups
             if groups.indices.contains(n - 1) { selectGroup(groups[n - 1].id, additive: false) }
         case .command(let line): runCommand(line)
+        case .flash(let list, let on):
+            if let id = listID(number: list) { setFlash(id, on) }
+        case .swap(let list, let on):
+            if let id = listID(number: list) { setSwap(id, on) }
+        case .strobe(let division): setStrobe(division)
+        case .blinder(let on): liveFX.blinder = on ?? !liveFX.blinder
+        case .chase(let division): setChase(division)
+        case .fxOff: fxOff()
         case .subscribe: break
         }
     }
@@ -190,6 +243,9 @@ extension ShowController {
         s.blackout = blackout
         s.highlight = highlight
         s.programmer = programmer.fixtureCount
+        s.strobe = liveFX.strobe?.rawValue ?? 0
+        s.chase = liveFX.chase?.rawValue ?? 0
+        s.blinder = liveFX.blinder
         s.selectedList = (current.cueLists.firstIndex { $0.id == selectedList?.id } ?? 0) + 1
         s.executors = current.cueLists.map { list in
             let index = cueIndex(of: list.id)
@@ -205,6 +261,9 @@ extension ShowController {
 final class MIDIInput: @unchecked Sendable {
     var onEvent: (@MainActor (MIDIEvent) -> Void)?
     var onSourcesChanged: (@MainActor ([String]) -> Void)?
+    /// Incoming MIDI clock: tempo (once known) and whether this pulse starts a beat.
+    var onClock: (@MainActor (_ bpm: Double?, _ beat: Bool, _ running: Bool) -> Void)?
+    private var follower = MIDIClockFollower()
     private var client = MIDIClientRef()
     private var port = MIDIPortRef()
     private var enabled = false
@@ -243,14 +302,37 @@ final class MIDIInput: @unchecked Sendable {
 
     private func read(_ list: UnsafePointer<MIDIEventList>) {
         var events: [MIDIEvent] = []
+        var clock: (bpm: Double?, beat: Bool, running: Bool)?
         for packet in list.unsafeSequence() {
             let words = packet.words()
             for word in words {
+                // Type 1 = system real-time: clock pulses, start, continue, stop.
+                if word >> 28 == 0x1 {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    switch UInt8((word >> 16) & 0xFF) {
+                    case 0xF8:
+                        let bpm = follower.pulse(at: now)
+                        let beat = follower.isOnBeat
+                        if beat || clock == nil { clock = (bpm, beat, true) }
+                    case 0xFA, 0xFB:
+                        follower.start()
+                        clock = (nil, false, true)
+                    case 0xFC:
+                        follower.stop()
+                        clock = (nil, false, false)
+                    default: break
+                    }
+                    continue
+                }
                 // Universal MIDI Packet type 2 = MIDI 1.0 channel voice: [type|group][status][data1][data2]
                 guard word >> 28 == 0x2 else { continue }
                 let status = UInt8((word >> 16) & 0xFF), d1 = UInt8((word >> 8) & 0x7F), d2 = UInt8(word & 0x7F)
                 if let e = MIDIEvent(status: status, data1: d1, data2: d2) { events.append(e) }
             }
+        }
+        if let clock, enabled {
+            let callback = onClock
+            DispatchQueue.main.async { MainActor.assumeIsolated { callback?(clock.bpm, clock.beat, clock.running) } }
         }
         guard !events.isEmpty, enabled else { return }
         let callback = onEvent
