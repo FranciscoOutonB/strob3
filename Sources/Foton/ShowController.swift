@@ -140,8 +140,30 @@ final class ShowController {
     }
 
     var grandMaster = 1.0
-    /// Which panel the main window shows at the bottom.
-    var bottomPanel: BottomPanel = .faders
+    /// Panels open in the bottom drawer, in stacking order. Remembered between launches.
+    private(set) var openPanels: [BottomPanel] = {
+        let saved = UserDefaults.standard.stringArray(forKey: "openPanels") ?? ["faders"]
+        return BottomPanel.allCases.filter { saved.contains($0.rawValue) }
+    }() {
+        didSet { UserDefaults.standard.set(openPanels.map(\.rawValue), forKey: "openPanels") }
+    }
+
+    /// Adds or removes a panel from the stack. With ⌥ it leaves only that panel.
+    func togglePanel(_ panel: BottomPanel) {
+        if NSEvent.modifierFlags.contains(.option) {
+            openPanels = [panel]
+        } else if openPanels.contains(panel) {
+            openPanels.removeAll { $0 == panel }
+        } else {
+            showPanel(panel)
+        }
+    }
+
+    /// Makes sure a panel is open, keeping the others.
+    func showPanel(_ panel: BottomPanel) {
+        guard !openPanels.contains(panel) else { return }
+        openPanels = BottomPanel.allCases.filter { $0 == panel || openPanels.contains($0) }
+    }
     /// Center view of the main window.
     var stageMode: StageMode = .plan
     /// Right-hand drawer, if open.
@@ -1487,7 +1509,9 @@ final class ShowController {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("Foton", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("Autoguardado.foton.json")
+        // Each build (release app, dev app, bare binary) keeps its own autosave so they never recover each other's.
+        let id = Bundle.main.bundleIdentifier ?? "sin-bundle"
+        return dir.appendingPathComponent(id == "com.fran.foton" ? "Autoguardado.foton.json" : "Autoguardado-\(id).foton.json")
     }
 
     /// Called once when the first window appears: recover an autosave, reopen the last show, or load the demo.

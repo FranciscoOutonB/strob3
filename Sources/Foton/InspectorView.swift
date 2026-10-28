@@ -34,7 +34,7 @@ struct InspectorView: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: Self.height)
+        .frame(minHeight: 150, idealHeight: Self.height, maxHeight: .infinity)
         .background(.background)
     }
 }
@@ -275,7 +275,7 @@ private struct InfoColumn: View {
             if first.mode.has(.red) || first.mode.has(.cyan) {
                 HStack {
                     Text("Color")
-                    Button { controller.bottomPanel = .color } label: {
+                    Button { controller.showPanel(.color) } label: {
                         RoundedRectangle(cornerRadius: 4).fill(colorBinding.wrappedValue)
                             .frame(width: 44, height: 20)
                             .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))

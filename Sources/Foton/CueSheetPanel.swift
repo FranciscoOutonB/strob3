@@ -35,7 +35,7 @@ struct CueSheetPanel: View {
                 CueTable(list: list, selection: $selectedCue, message: $message)
             }
         }
-        .frame(height: InspectorView.height + 60)
+        .frame(minHeight: 150, idealHeight: InspectorView.height + 60, maxHeight: .infinity)
         .background(.background)
     }
 }

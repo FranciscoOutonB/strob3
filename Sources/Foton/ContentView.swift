@@ -1,8 +1,33 @@
 import FotonCore
 import SwiftUI
 
-enum BottomPanel {
-    case faders, color, cues, presets, phasers, executors, djlink, hidden
+/// Panels of the bottom drawer. Several can be open at once; they stack in this order.
+enum BottomPanel: String, CaseIterable {
+    case faders, color, cues, presets, phasers, executors, djlink
+
+    var title: String {
+        switch self {
+        case .faders: "Faders"
+        case .color: "Color"
+        case .cues: "Cues"
+        case .presets: "Presets"
+        case .phasers: "Phasers"
+        case .executors: "Executors"
+        case .djlink: "DJ Link"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .faders: "slider.vertical.3"
+        case .color: "paintpalette"
+        case .cues: "list.number"
+        case .presets: "square.grid.3x2"
+        case .phasers: "waveform.path"
+        case .executors: "slider.horizontal.below.square.filled.and.square"
+        case .djlink: "opticaldiscdrive"
+        }
+    }
 }
 
 enum StageMode: String, CaseIterable {
@@ -34,36 +59,20 @@ struct ContentView: View {
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
             VStack(spacing: 0) {
-                switch controller.stageMode {
-                case .plan: PlanView()
-                case .scene: Stage3DView(controller: controller)
-                case .patch: PatchMatrixView()
-                case .monitor: DMXMonitorView()
-                }
-                switch controller.bottomPanel {
-                case .faders:
-                    Divider()
-                    InspectorView()
-                case .color:
-                    Divider()
-                    ColorPanel()
-                case .cues:
-                    Divider()
-                    CueSheetPanel()
-                case .presets:
-                    Divider()
-                    PresetPanel()
-                case .phasers:
-                    Divider()
-                    PhaserPanel()
-                case .executors:
-                    Divider()
-                    PlaybackPanel()
-                case .djlink:
-                    Divider()
-                    DJLinkPanel()
-                case .hidden:
-                    EmptyView()
+                // Stage and the open panels share the height; drag the dividers to resize.
+                VSplitView {
+                    Group {
+                        switch controller.stageMode {
+                        case .plan: PlanView()
+                        case .scene: Stage3DView(controller: controller)
+                        case .patch: PatchMatrixView()
+                        case .monitor: DMXMonitorView()
+                        }
+                    }
+                    .frame(minHeight: 180, maxHeight: .infinity)
+                    ForEach(controller.openPanels, id: \.self) { panel in
+                        BottomPanelView(panel: panel)
+                    }
                 }
                 Divider()
                 CueBar()
@@ -93,19 +102,16 @@ struct ContentView: View {
                 }
                 .help("OSC, MIDI y Companion")
                 OutputStatus()
-                Picker("Panel", selection: Binding(get: { controller.bottomPanel }, set: { controller.bottomPanel = $0 })) {
-                    Label("Faders", systemImage: "slider.vertical.3").tag(BottomPanel.faders)
-                    Label("Color", systemImage: "paintpalette").tag(BottomPanel.color)
-                    Label("Cues", systemImage: "list.number").tag(BottomPanel.cues)
-                    Label("Presets", systemImage: "square.grid.3x2").tag(BottomPanel.presets)
-                    Label("Phasers", systemImage: "waveform.path").tag(BottomPanel.phasers)
-                    Label("Executors", systemImage: "slider.horizontal.below.square.filled.and.square").tag(BottomPanel.executors)
-                    Label("DJ Link", systemImage: "opticaldiscdrive").tag(BottomPanel.djlink)
-                    Label("Ocultar", systemImage: "rectangle.bottomhalf.inset.filled").tag(BottomPanel.hidden)
+                ControlGroup {
+                    ForEach(BottomPanel.allCases, id: \.self) { panel in
+                        Toggle(isOn: Binding(get: { controller.openPanels.contains(panel) },
+                                             set: { _ in controller.togglePanel(panel) })) {
+                            Label(panel.title, systemImage: panel.icon)
+                        }
+                        .help("\(panel.title): clic para mostrar u ocultar; se apilan. ⌥clic para dejar solo este.")
+                    }
                 }
-                .pickerStyle(.segmented)
                 .labelStyle(.iconOnly)
-                .help("Cajón inferior: faders, color, cues, presets, phasers, executors, DJ Link u oculto")
             }
         }
         .navigationTitle(controller.showName + (controller.hasUnsavedChanges ? " — Editado" : ""))
@@ -279,3 +285,43 @@ struct OutputSettingsView: View {
     }
 }
 
+
+/// One panel of the stacked bottom drawer, with a thin title strip.
+struct BottomPanelView: View {
+    @Environment(ShowController.self) private var controller
+    let panel: BottomPanel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Image(systemName: panel.icon).font(.caption2)
+                Text(panel.title).font(.caption2.bold())
+                Spacer()
+                Button { controller.togglePanel(panel) } label: {
+                    Image(systemName: "xmark").frame(width: 18, height: 14).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .font(.caption2)
+                .help("Cerrar este panel")
+            }
+            .foregroundStyle(.secondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 3)
+            .background(.bar)
+            Group {
+                switch panel {
+                case .faders: InspectorView()
+                case .color: ColorPanel()
+                case .cues: CueSheetPanel()
+                case .presets: PresetPanel()
+                case .phasers: PhaserPanel()
+                case .executors: PlaybackPanel()
+                case .djlink: DJLinkPanel()
+                }
+            }
+            .frame(maxHeight: .infinity, alignment: .top)
+            .clipped()
+        }
+        .frame(minHeight: 120)
+    }
+}

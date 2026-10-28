@@ -67,8 +67,8 @@ struct FotonApp: App {
                 Button("Grabar cue") { controller.storeCue() }.keyboardShortcut("r")
                 Button("Off lista seleccionada") { controller.off() }
                 Divider()
-                Button("Hoja de cues") { controller.bottomPanel = .cues }.keyboardShortcut("e", modifiers: [.command, .shift])
-                Button("DJ Link") { controller.bottomPanel = .djlink }.keyboardShortcut("j", modifiers: [.command, .shift])
+                Button("Hoja de cues") { controller.showPanel(.cues) }.keyboardShortcut("e", modifiers: [.command, .shift])
+                Button("DJ Link") { controller.showPanel(.djlink) }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("Tap tempo") { controller.tap() }.keyboardShortcut("t", modifiers: [.command, .option])
             }
             CommandMenu("Luminarias") {
@@ -76,7 +76,7 @@ struct FotonApp: App {
                 Button("Añadir luminarias") { controller.toggleDrawer(.addFixtures) }.keyboardShortcut("n", modifiers: [.command, .shift])
                 Button("Salida DMX") { controller.toggleDrawer(.output) }
                 Button("Control remoto") { controller.toggleDrawer(.remote) }
-                Button("Color") { controller.bottomPanel = .color }
+                Button("Color") { controller.showPanel(.color) }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
                 Button("Importar librería…") { controller.importLibrary() }.keyboardShortcut("i")
                 Divider()

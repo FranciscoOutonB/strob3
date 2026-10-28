@@ -28,7 +28,7 @@ struct PlaybackPanel: View {
             }
             .frame(maxWidth: .infinity)
         }
-        .frame(height: InspectorView.height)
+        .frame(minHeight: 150, idealHeight: InspectorView.height, maxHeight: .infinity)
         .background(.background)
     }
 }
@@ -102,7 +102,7 @@ struct PresetPanel: View {
             }
             .padding(10)
         }
-        .frame(height: InspectorView.height)
+        .frame(minHeight: 150, idealHeight: InspectorView.height, maxHeight: .infinity)
         .background(.background)
     }
 }

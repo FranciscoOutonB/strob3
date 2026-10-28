@@ -33,7 +33,7 @@ struct DJLinkPanel: View {
                     .frame(maxWidth: .infinity)
             }
         }
-        .frame(height: InspectorView.height + 70)
+        .frame(minHeight: 150, idealHeight: InspectorView.height + 70, maxHeight: .infinity)
         .background(.background)
     }
 }
