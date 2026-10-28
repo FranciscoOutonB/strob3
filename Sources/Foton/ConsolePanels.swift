@@ -48,7 +48,7 @@ private struct ExecutorStrip: View {
             Button { controller.selectedListID = list.id } label: {
                 VStack(spacing: 1) {
                     Text("\(number) \(list.name)").font(.caption.bold()).lineLimit(1)
-                    Text(index.map { "\($0 + 1) \(list.cues[safe: $0]?.name ?? "")" } ?? "—")
+                    Text(index.flatMap { list.cues[safe: $0] }.map { "\($0.numberText) \($0.name)" } ?? "—")
                         .font(.caption2).foregroundStyle(index == nil ? .secondary : Color.green).lineLimit(1)
                 }
                 .frame(width: 96)

@@ -14,6 +14,8 @@ public struct CueTiming: Codable, Hashable, Sendable {
 /// A step in a cue list. With tracking it only stores what changes; earlier values carry on.
 public struct Cue: Codable, Hashable, Identifiable, Sendable {
     public var id = UUID()
+    /// Cue number as shown and typed (1, 1.5, 2…). Lists keep their cues sorted by it.
+    public var number: Double = 0
     public var name: String
     public var fade: Double = 2
     public var delay: Double = 0
@@ -38,6 +40,33 @@ public struct Cue: Codable, Hashable, Identifiable, Sendable {
         self.markers = markers
         self.phasers = phasers
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, number, name, fade, delay, spread, featureTiming, values, order, markers, phasers
+    }
+
+    /// Fields added later are optional so older shows keep opening.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        number = try c.decodeIfPresent(Double.self, forKey: .number) ?? 0
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Cue"
+        fade = try c.decodeIfPresent(Double.self, forKey: .fade) ?? 2
+        delay = try c.decodeIfPresent(Double.self, forKey: .delay) ?? 0
+        spread = try c.decodeIfPresent(Double.self, forKey: .spread) ?? 0
+        featureTiming = try c.decodeIfPresent([FeatureGroup: CueTiming].self, forKey: .featureTiming) ?? [:]
+        values = try c.decodeIfPresent([UUID: FixtureValues].self, forKey: .values) ?? [:]
+        order = try c.decodeIfPresent([UUID].self, forKey: .order) ?? []
+        markers = try c.decodeIfPresent([UUID: SpatialSnapshot].self, forKey: .markers) ?? [:]
+        phasers = try c.decodeIfPresent([UUID].self, forKey: .phasers)
+    }
+
+    /// "1", "1.5", "2.25".
+    public static func format(_ number: Double) -> String {
+        number.formatted(.number.precision(.fractionLength(0...3)).grouping(.never))
+    }
+
+    public var numberText: String { Self.format(number) }
 
     public func timing(for feature: FeatureGroup) -> (fade: Double, delay: Double) {
         let o = featureTiming[feature]
@@ -78,6 +107,54 @@ public struct CueList: Codable, Hashable, Identifiable, Sendable {
         self.id = id
         self.name = name
         self.cues = cues
+        normalizeNumbers()
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, name, cues }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Lista"
+        cues = try c.decodeIfPresent([Cue].self, forKey: .cues) ?? []
+        normalizeNumbers()
+    }
+
+    /// Cues without a number (older shows) get 1, 2, 3… in their current order; then sorts by number.
+    public mutating func normalizeNumbers() {
+        if cues.contains(where: { $0.number <= 0 }) || Set(cues.map(\.number)).count != cues.count {
+            for i in cues.indices { cues[i].number = Double(i + 1) }
+        }
+        cues.sort { $0.number < $1.number }
+    }
+
+    /// Renumbers 1, 2, 3… keeping the order.
+    public mutating func renumber() {
+        for i in cues.indices { cues[i].number = Double(i + 1) }
+    }
+
+    public func index(ofNumber number: Double) -> Int? {
+        cues.firstIndex { abs($0.number - number) < 1e-6 }
+    }
+
+    /// Number for a cue inserted right after `index` (or at the end): the next whole number if free,
+    /// otherwise halfway to the following cue.
+    public func numberAfter(_ index: Int?) -> Double {
+        guard let index, cues.indices.contains(index) else { return (cues.last?.number ?? 0).rounded(.down) + 1 }
+        let current = cues[index].number
+        guard index + 1 < cues.count else { return current.rounded(.down) + 1 }
+        let next = cues[index + 1].number
+        let whole = current.rounded(.down) + 1
+        if whole < next { return whole }
+        return ((current + next) / 2 * 1000).rounded() / 1000
+    }
+
+    /// Inserts keeping the list sorted by number; returns the new index.
+    @discardableResult
+    public mutating func insert(_ cue: Cue) -> Int {
+        let i = cues.firstIndex { $0.number > cue.number } ?? cues.count
+        cues.insert(cue, at: i)
+        return i
     }
 
     /// Tracked values at `index`: every cue up to it layered in order.
@@ -175,6 +252,13 @@ public struct Playback: Sendable {
         self.to = target
         self.start = time
         self.priority = priority
+    }
+
+    /// Keeps playing the same cue after the list was reordered or renumbered.
+    public mutating func relabel(index: Int, cue: Cue) {
+        guard cueIndex != nil else { return }
+        cueIndex = index
+        self.cue = cue
     }
 
     public mutating func release() {

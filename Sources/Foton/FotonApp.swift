@@ -43,6 +43,12 @@ struct FotonApp: App {
         }
         .defaultSize(width: 1400, height: 760)
 
+        Window("Hoja de cues", id: "cues") {
+            CueSheetWindow()
+                .environment(controller)
+        }
+        .defaultSize(width: 980, height: 520)
+
         Window("Color", id: "color") {
             ColorWindow()
                 .environment(controller)
@@ -79,6 +85,9 @@ struct FotonApp: App {
                 Divider()
                 Button("Grabar cue") { controller.storeCue() }.keyboardShortcut("r")
                 Button("Off lista seleccionada") { controller.off() }
+                Divider()
+                OpenWindowButton(title: "Hoja de cues", id: "cues", key: "e")
+                Button("Tap tempo") { controller.tap() }.keyboardShortcut("t", modifiers: [.command, .option])
             }
             CommandMenu("Luminarias") {
                 OpenPatchButton()

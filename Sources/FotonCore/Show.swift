@@ -14,11 +14,13 @@ public struct Show: Codable, Sendable {
     public var presets: [Preset] = []
     public var groups: [FixtureGroup] = []
     public var phasers: [Phaser] = []
+    /// Tempo for phasers synced to the beat.
+    public var bpm = 120.0
 
     public init() {}
 
     private enum CodingKeys: String, CodingKey {
-        case fixtures, library, output, stageWidth, stageDepth, markers, cueLists, presets, groups, phasers
+        case fixtures, library, output, stageWidth, stageDepth, markers, cueLists, presets, groups, phasers, bpm
     }
 
     /// Keys from shows saved before markers and cue lists.
@@ -39,6 +41,7 @@ public struct Show: Codable, Sendable {
         presets = try c.decodeIfPresent([Preset].self, forKey: .presets) ?? d.presets
         groups = try c.decodeIfPresent([FixtureGroup].self, forKey: .groups) ?? d.groups
         phasers = try c.decodeIfPresent([Phaser].self, forKey: .phasers) ?? d.phasers
+        bpm = try c.decodeIfPresent(Double.self, forKey: .bpm) ?? d.bpm
 
         if let markers = try c.decodeIfPresent([Marker].self, forKey: .markers), !markers.isEmpty {
             self.markers = markers
@@ -57,6 +60,27 @@ public struct Show: Codable, Sendable {
             let presets = old.filter(\.wasPreset).map(\.converted)
             if !presets.isEmpty { cueLists.append(CueList(name: "Presets antiguos", cues: presets)) }
         }
+        assignFixtureNumbers()
+    }
+
+    /// Gives every fixture without a number the next free one (older shows: patch order).
+    public mutating func assignFixtureNumbers() {
+        var used = Set(fixtures.map(\.number).filter { $0 > 0 })
+        var next = 1
+        for i in fixtures.indices where fixtures[i].number <= 0 {
+            while used.contains(next) { next += 1 }
+            fixtures[i].number = next
+            used.insert(next)
+        }
+    }
+
+    public var nextFixtureNumber: Int { (fixtures.map(\.number).max() ?? 0) + 1 }
+
+    /// Fixture numbers used more than once.
+    public var duplicateFixtureNumbers: Set<Int> {
+        var seen = Set<Int>(), dup = Set<Int>()
+        for n in fixtures.map(\.number) where !seen.insert(n).inserted { dup.insert(n) }
+        return dup
     }
 
     public var modes: [UUID: FixtureMode] {

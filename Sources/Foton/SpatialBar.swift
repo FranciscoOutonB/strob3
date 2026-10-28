@@ -65,6 +65,13 @@ struct SpatialBar: View {
                 }
                 Spacer()
                 @Bindable var controller = controller
+                TempoControl()
+                HStack(spacing: 6) {
+                    Text("Velocidad").fixedSize()
+                    Slider(value: $controller.speedMaster, in: 0...2).frame(width: 80)
+                        .help("Master de velocidad de phasers y marcadores: \(Int(controller.speedMaster * 100))%")
+                    Button("1×") { controller.speedMaster = 1 }.controlSize(.small)
+                }
                 HStack(spacing: 6) {
                     Text("Master").fixedSize()
                     Slider(value: $controller.grandMaster, in: 0...1).frame(width: 100)
@@ -146,5 +153,26 @@ struct DMXMonitorView: View {
             }
         }
         return map
+    }
+}
+
+/// BPM field, Tap button and a light that blinks on the beat.
+struct TempoControl: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        let beat = controller.beatPhase
+        HStack(spacing: 6) {
+            Circle()
+                .fill(Color.orange.opacity(beat < 0.15 ? 1 : 0.2))
+                .frame(width: 10, height: 10)
+            TextField("BPM", value: Binding(get: { controller.show.bpm }, set: { controller.setBPM($0) }),
+                      format: .number.precision(.fractionLength(0...1)))
+                .textFieldStyle(.roundedBorder)
+                .frame(width: 50)
+            Text("BPM").foregroundStyle(.secondary)
+            Button("Tap") { controller.tap() }
+                .help("Toca al ritmo para fijar el tempo (también ⌥⌘T, OSC /foton/tap o MIDI)")
+        }
     }
 }

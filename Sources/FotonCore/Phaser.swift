@@ -86,6 +86,9 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
     public var invert = false
     /// Marker the target circle goes around (main marker if nil).
     public var marker: UUID?
+    /// Follow the show tempo instead of `speed`: one cycle every `beatsPerCycle` beats.
+    public var bpmSync = false
+    public var beatsPerCycle = 4.0
     public var running: Bool
 
     public init(name: String, fixtureIDs: [UUID], attribute: PhaserAttribute, form: PhaserForm? = nil,
@@ -113,7 +116,7 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, fixtureIDs, attribute, form, speed, low, high, spread, wings, invert, marker, running
+        case id, name, fixtureIDs, attribute, form, speed, low, high, spread, wings, invert, marker, bpmSync, beatsPerCycle, running
         case size // legacy single size
     }
 
@@ -136,6 +139,8 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
         wings = try c.decode(Int.self, forKey: .wings)
         invert = try c.decodeIfPresent(Bool.self, forKey: .invert) ?? false
         marker = try c.decodeIfPresent(UUID.self, forKey: .marker)
+        bpmSync = try c.decodeIfPresent(Bool.self, forKey: .bpmSync) ?? false
+        beatsPerCycle = try c.decodeIfPresent(Double.self, forKey: .beatsPerCycle) ?? 4
         running = try c.decode(Bool.self, forKey: .running)
     }
 
@@ -153,6 +158,8 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
         try c.encode(wings, forKey: .wings)
         try c.encode(invert, forKey: .invert)
         try c.encodeIfPresent(marker, forKey: .marker)
+        try c.encode(bpmSync, forKey: .bpmSync)
+        try c.encode(beatsPerCycle, forKey: .beatsPerCycle)
         try c.encode(running, forKey: .running)
     }
 
@@ -178,8 +185,12 @@ public struct Phaser: Codable, Hashable, Identifiable, Sendable {
         return spread / 360 * Double(local) / Double(block)
     }
 
-    public func phase(time: Double, index: Int, count: Int) -> Double {
-        time * speed + phaseOffset(index: index, count: count)
+    /// - Parameters:
+    ///   - time: effect clock in seconds (already scaled by the speed master).
+    ///   - beats: beat clock, for tempo-synced phasers.
+    public func phase(time: Double, beats: Double = 0, index: Int, count: Int) -> Double {
+        let cycles = bpmSync ? beats / max(beatsPerCycle, 0.25) : time * speed
+        return cycles + phaseOffset(index: index, count: count)
     }
 }
 
@@ -190,7 +201,7 @@ public enum Composer {
     ///   - markers: current position of every marker.
     public static func compose(base: [Fixture], programmer: Programmer, presets: [UUID: Preset] = [:],
                                phasers: [Phaser], markers: [UUID: Vec3],
-                               time: Double, previous: [UUID: FixtureState] = [:]) -> [Fixture] {
+                               time: Double, beats: Double = 0, previous: [UUID: FixtureState] = [:]) -> [Fixture] {
         var output = base.map { programmer.applied(to: $0, presets: presets) }
         var index: [UUID: Int] = [:]
         for (i, f) in output.enumerated() { index[f.id] = i }
@@ -204,7 +215,7 @@ public enum Composer {
             let members = phaser.fixtureIDs.filter { index[$0] != nil }
             for (n, id) in members.enumerated() {
                 guard let i = index[id] else { continue }
-                let phase = phaser.phase(time: time, index: n, count: members.count)
+                let phase = phaser.phase(time: time, beats: beats, index: n, count: members.count)
                 let center = markers[phaser.marker ?? Marker.mainID] ?? markers.values.first ?? .zero
                 apply(phaser, phase: phase, to: &output[i], target: center, previous: previous[id])
             }

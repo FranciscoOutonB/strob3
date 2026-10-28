@@ -107,7 +107,7 @@ private struct CueChip: View {
         Button { controller.fire(list: list.id, index: index) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
-                    Text("\(index + 1)").font(.caption.bold()).foregroundStyle(.secondary)
+                    Text(cue.numberText).font(.caption.bold()).foregroundStyle(.secondary)
                     Text(cue.name).lineLimit(1)
                 }
                 Text(summary).font(.caption2).foregroundStyle(.secondary).lineLimit(1)

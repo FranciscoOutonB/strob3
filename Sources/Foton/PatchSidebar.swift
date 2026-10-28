@@ -16,7 +16,7 @@ struct PatchSidebar: View {
             Section("Patch") {
                 ForEach(Array(controller.show.fixtures.enumerated()), id: \.element.id) { number, f in
                     HStack {
-                        Text("\(number + 1)")
+                        Text("\(f.number)")
                             .font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
                             .frame(width: 18, alignment: .trailing)
                             .help("Número para la línea de comandos")

@@ -1,0 +1,258 @@
+import CoreMIDI
+import Foundation
+import FotonCore
+import Observation
+#if canImport(Darwin)
+import Darwin
+#endif
+
+/// OSC and MIDI control of the show, plus state feedback to OSC clients (Companion, TouchOSC…).
+@MainActor @Observable
+final class RemoteControl {
+    @ObservationIgnored weak var controller: ShowController?
+
+    // Settings (app-wide, not per show)
+    var oscEnabled = UserDefaults.standard.bool(forKey: "oscEnabled") {
+        didSet { UserDefaults.standard.set(oscEnabled, forKey: "oscEnabled"); restartOSC() }
+    }
+    var oscPort = UserDefaults.standard.object(forKey: "oscPort") as? Int ?? 8000 {
+        didSet { UserDefaults.standard.set(oscPort, forKey: "oscPort"); restartOSC() }
+    }
+    var midiEnabled = UserDefaults.standard.bool(forKey: "midiEnabled") {
+        didSet { UserDefaults.standard.set(midiEnabled, forKey: "midiEnabled"); midi.setEnabled(midiEnabled) }
+    }
+    var midiMap: MIDIMap = RemoteControl.loadMap() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(midiMap), forKey: "midiMap") }
+    }
+
+    /// While set, the next MIDI note/CC is assigned to this target.
+    var learning: MIDITarget?
+    private(set) var oscError: String?
+    private(set) var lastActivity: String?
+    private(set) var clients: [String] = []
+    private(set) var midiSources: [String] = []
+
+    @ObservationIgnored private var osc: OSCServer?
+    @ObservationIgnored private let midi = MIDIInput()
+    @ObservationIgnored private var subscribers: [String: (address: sockaddr_in, lastSeen: Date)] = [:]
+    @ObservationIgnored private var lastStatus: RemoteStatus?
+    @ObservationIgnored private var feedbackTimer: Timer?
+
+    static let clientTimeout: TimeInterval = 60
+
+    init() {
+        midi.onEvent = { [weak self] event in self?.handle(event) }
+        midi.onSourcesChanged = { [weak self] names in self?.midiSources = names }
+        feedbackTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sendFeedback() }
+        }
+    }
+
+    func start() {
+        restartOSC()
+        midi.setEnabled(midiEnabled)
+    }
+
+    private static func loadMap() -> MIDIMap {
+        guard let data = UserDefaults.standard.data(forKey: "midiMap"),
+              let map = try? JSONDecoder().decode(MIDIMap.self, from: data) else { return .standard }
+        return map
+    }
+
+    // MARK: OSC
+
+    private func restartOSC() {
+        osc = nil
+        subscribers = [:]
+        clients = []
+        oscError = nil
+        guard oscEnabled else { return }
+        do {
+            osc = try OSCServer(port: UInt16(clamping: oscPort)) { [weak self] messages, sender in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(messages, from: sender) } }
+            }
+        } catch {
+            oscError = "No se pudo abrir el puerto \(oscPort): \(error.localizedDescription)"
+        }
+    }
+
+    private func received(_ messages: [OSCMessage], from sender: sockaddr_in) {
+        let key = OSCServer.describe(sender)
+        let isNew = subscribers[key] == nil
+        subscribers[key] = (sender, Date())
+        if isNew {
+            clients = subscribers.keys.sorted()
+            // A new client gets the whole state at once.
+            if let status = controller?.remoteStatus() {
+                for m in status.messages() { osc?.send(OSC.encode(m), to: sender) }
+            }
+        }
+        for m in messages {
+            lastActivity = "OSC \(m.address)"
+            guard let action = OSC.action(for: m) else { continue }
+            if action == .subscribe {
+                if !isNew, let status = controller?.remoteStatus() {
+                    for message in status.messages() { osc?.send(OSC.encode(message), to: sender) }
+                }
+                continue
+            }
+            controller?.perform(action)
+        }
+    }
+
+    private func sendFeedback() {
+        guard let osc, let controller else { return }
+        let cutoff = Date().addingTimeInterval(-Self.clientTimeout)
+        let before = subscribers.count
+        subscribers = subscribers.filter { $0.value.lastSeen > cutoff }
+        if subscribers.count != before { clients = subscribers.keys.sorted() }
+        guard !subscribers.isEmpty else { return }
+        let status = controller.remoteStatus()
+        let changes = status.changes(since: lastStatus)
+        lastStatus = status
+        for m in changes {
+            let bytes = OSC.encode(m)
+            for client in subscribers.values { osc.send(bytes, to: client.address) }
+        }
+    }
+
+    // MARK: MIDI
+
+    private func handle(_ event: MIDIEvent) {
+        if let target = learning, event.kind != .noteOff {
+            let trigger = MIDITrigger(event.kind == .controlChange ? .controller : .note, channel: event.channel, number: event.number)
+            var map = midiMap
+            // One control per target, and a control drives only one target.
+            for i in map.mappings.indices where map.mappings[i].trigger == trigger { map.mappings[i].trigger = nil }
+            if let i = map.mappings.firstIndex(where: { $0.target == target }) {
+                map.mappings[i].trigger = trigger
+            } else {
+                map.mappings.append(MIDIMapping(target, trigger))
+            }
+            midiMap = map
+            learning = nil
+            lastActivity = "MIDI aprendido: \(trigger.label) → \(target.label)"
+            return
+        }
+        lastActivity = "MIDI \(event.kind == .controlChange ? "CC" : "nota") \(event.number) = \(event.value) (canal \(event.channel))"
+        guard let action = midiMap.action(for: event) else { return }
+        controller?.perform(action)
+    }
+
+    func resetMIDIMap() {
+        midiMap = .standard
+    }
+
+    func clearTrigger(_ target: MIDITarget) {
+        guard let i = midiMap.mappings.firstIndex(where: { $0.target == target }) else { return }
+        midiMap.mappings[i].trigger = nil
+    }
+}
+
+extension ShowController {
+    /// Runs an action coming from OSC, MIDI or Companion.
+    func perform(_ action: RemoteAction) {
+        switch action {
+        case .go(let list): go(list: listID(number: list))
+        case .back(let list): back(list: listID(number: list))
+        case .off(let list): off(list: listID(number: list))
+        case .gotoCue(let number, let list):
+            guard let id = listID(number: list), let index = self.list(id)?.index(ofNumber: number) else { return }
+            fire(list: id, index: index)
+        case .clear: clearProgrammer()
+        case .tap: tap()
+        case .setBPM(let bpm): setBPM(bpm)
+        case .blackout(let on): blackout = on ?? !blackout
+        case .highlight(let on): highlight = on ?? !highlight
+        case .master(let level): grandMaster = level
+        case .level(let list, let level):
+            if let id = listID(number: list) { setLevel(of: id, level) }
+        case .preset(let feature, let number):
+            guard let group = FeatureGroup(number: feature) else { return }
+            let pool = show.presets(for: group)
+            if pool.indices.contains(number - 1) { applyPreset(pool[number - 1].id) }
+        case .group(let n):
+            let groups = show.groups
+            if groups.indices.contains(n - 1) { selectGroup(groups[n - 1].id, additive: false) }
+        case .command(let line): runCommand(line)
+        case .subscribe: break
+        }
+    }
+
+    /// Snapshot for OSC feedback.
+    func remoteStatus() -> RemoteStatus {
+        var s = RemoteStatus()
+        let current = show
+        s.show = showName
+        s.bpm = current.bpm
+        s.master = grandMaster
+        s.blackout = blackout
+        s.highlight = highlight
+        s.programmer = programmer.fixtureCount
+        s.selectedList = (current.cueLists.firstIndex { $0.id == selectedList?.id } ?? 0) + 1
+        s.executors = current.cueLists.map { list in
+            let index = cueIndex(of: list.id)
+            let cue = index.flatMap { list.cues.indices.contains($0) ? list.cues[$0] : nil }
+            return RemoteStatus.Executor(name: list.name, cueNumber: cue?.numberText ?? "", cueName: cue?.name ?? "",
+                                         level: level(of: list.id), active: index != nil)
+        }
+        return s
+    }
+}
+
+/// Listens to every MIDI source (MIDI 1.0 channel voice messages).
+final class MIDIInput: @unchecked Sendable {
+    var onEvent: (@MainActor (MIDIEvent) -> Void)?
+    var onSourcesChanged: (@MainActor ([String]) -> Void)?
+    private var client = MIDIClientRef()
+    private var port = MIDIPortRef()
+    private var enabled = false
+
+    func setEnabled(_ on: Bool) {
+        enabled = on
+        if on { setUp() }
+        connectSources()
+    }
+
+    private func setUp() {
+        guard client == 0 else { return }
+        MIDIClientCreateWithBlock("Foton" as CFString, &client) { [weak self] notification in
+            if notification.pointee.messageID == .msgSetupChanged {
+                DispatchQueue.main.async { self?.connectSources() }
+            }
+        }
+        MIDIInputPortCreateWithProtocol(client, "Foton entrada" as CFString, ._1_0, &port) { [weak self] list, _ in
+            self?.read(list)
+        }
+    }
+
+    private func connectSources() {
+        var names: [String] = []
+        for i in 0..<MIDIGetNumberOfSources() {
+            let source = MIDIGetSource(i)
+            var name: Unmanaged<CFString>?
+            MIDIObjectGetStringProperty(source, kMIDIPropertyDisplayName, &name)
+            names.append((name?.takeRetainedValue() as String?) ?? "Fuente \(i + 1)")
+            guard port != 0 else { continue }
+            if enabled { MIDIPortConnectSource(port, source, nil) } else { MIDIPortDisconnectSource(port, source) }
+        }
+        let callback = onSourcesChanged
+        DispatchQueue.main.async { MainActor.assumeIsolated { callback?(names) } }
+    }
+
+    private func read(_ list: UnsafePointer<MIDIEventList>) {
+        var events: [MIDIEvent] = []
+        for packet in list.unsafeSequence() {
+            let words = packet.words()
+            for word in words {
+                // Universal MIDI Packet type 2 = MIDI 1.0 channel voice: [type|group][status][data1][data2]
+                guard word >> 28 == 0x2 else { continue }
+                let status = UInt8((word >> 16) & 0xFF), d1 = UInt8((word >> 8) & 0x7F), d2 = UInt8(word & 0x7F)
+                if let e = MIDIEvent(status: status, data1: d1, data2: d2) { events.append(e) }
+            }
+        }
+        guard !events.isEmpty, enabled else { return }
+        let callback = onEvent
+        DispatchQueue.main.async { MainActor.assumeIsolated { for e in events { callback?(e) } } }
+    }
+}

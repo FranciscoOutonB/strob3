@@ -42,6 +42,8 @@ public struct FixtureState: Codable, Hashable, Sendable {
 
 public struct Fixture: Codable, Hashable, Identifiable, Sendable {
     public var id = UUID()
+    /// User fixture number (101, 102…), used by the command line. 0 = not assigned yet.
+    public var number = 0
     public var name: String
     public var profile: FixtureProfile
     public var modeIndex: Int
@@ -73,7 +75,7 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, profile, modeIndex, universe, address, position, rotation, state, follow, invertPan, invertTilt
+        case id, number, name, profile, modeIndex, universe, address, position, rotation, state, follow, invertPan, invertTilt
         case followsTarget // legacy Bool, before markers existed
     }
 
@@ -81,6 +83,7 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(UUID.self, forKey: .id)
+        number = try c.decodeIfPresent(Int.self, forKey: .number) ?? 0
         name = try c.decode(String.self, forKey: .name)
         profile = try c.decode(FixtureProfile.self, forKey: .profile)
         modeIndex = try c.decode(Int.self, forKey: .modeIndex)
@@ -101,6 +104,7 @@ public struct Fixture: Codable, Hashable, Identifiable, Sendable {
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(id, forKey: .id)
+        try c.encode(number, forKey: .number)
         try c.encode(name, forKey: .name)
         try c.encode(profile, forKey: .profile)
         try c.encode(modeIndex, forKey: .modeIndex)

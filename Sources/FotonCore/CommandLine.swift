@@ -8,17 +8,17 @@ public enum Command: Equatable, Sendable {
     /// Dimmer of the selection: absolute 0…1 or relative change.
     case at(Double, relative: Bool)
     case applyPreset(feature: Int, number: Int)
-    case storeCue(Int?, list: Int?)
+    case storeCue(Double?, list: Int?)
     case storePreset(feature: Int, number: Int?)
     case storeGroup(Int?)
     case go(list: Int?)
     case back(list: Int?)
-    case goto(cue: Int, list: Int?)
+    case goto(cue: Double, list: Int?)
     case off(list: Int?)
     case clear
     /// Selection follows marker n (0 stops following).
     case follow(marker: Int)
-    case deleteCue(Int, list: Int?)
+    case deleteCue(Double, list: Int?)
     case deletePreset(feature: Int, number: Int)
     case deleteGroup(Int)
 }
@@ -107,6 +107,19 @@ public enum CommandParser {
                 throw CommandError(message: "Falta el número de \(what)")
             }
             return n
+        }
+
+        /// Cue numbers may have decimals (1.5).
+        mutating func decimal(_ what: String) throws -> Double {
+            guard case .number(let s)? = next(), let n = Double(s) else {
+                throw CommandError(message: "Falta el número de \(what)")
+            }
+            return n
+        }
+
+        mutating func optionalDecimal() -> Double? {
+            if case .number(let s)? = peek, let n = Double(s) { i += 1; return n }
+            return nil
         }
 
         mutating func optionalInteger() -> Int? {
@@ -217,7 +230,7 @@ public enum CommandParser {
                     }
                     if accept(.group) { return [.storeGroup(optionalInteger())] }
                     _ = accept(.cue)
-                    let number = optionalInteger()
+                    let number = optionalDecimal()
                     return [.storeCue(number, list: try listSuffix())]
                 case .go:
                     return [.go(list: try listSuffix())]
@@ -225,7 +238,7 @@ public enum CommandParser {
                     return [.back(list: try listSuffix())]
                 case .goto:
                     _ = accept(.cue)
-                    let cue = try integer("cue")
+                    let cue = try decimal("cue")
                     return [.goto(cue: cue, list: try listSuffix())]
                 case .off:
                     return [.off(list: try listSuffix())]
@@ -239,7 +252,7 @@ public enum CommandParser {
                     }
                     if accept(.group) { return [.deleteGroup(try integer("grupo"))] }
                     _ = accept(.cue)
-                    let cue = try integer("cue")
+                    let cue = try decimal("cue")
                     return [.deleteCue(cue, list: try listSuffix())]
                 case .list:
                     // "seq 2 go" style.

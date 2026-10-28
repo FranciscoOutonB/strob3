@@ -1,0 +1,28 @@
+{
+	"$schema": "../node_modules/@companion-module/base/assets/manifest.schema.json",
+	"type": "connection",
+	"id": "foton",
+	"name": "foton",
+	"shortname": "foton",
+	"description": "Control Foton (DMX lighting for macOS) over OSC, with live feedback",
+	"version": "0.1.0",
+	"license": "MIT",
+	"repository": "git+https://github.com/francisco-outon/companion-module-foton.git",
+	"bugs": "https://github.com/francisco-outon/companion-module-foton/issues",
+	"maintainers": [
+		{
+			"name": "Francisco Outon",
+			"email": "83181993+FranciscoOutonB@users.noreply.github.com"
+		}
+	],
+	"runtime": {
+		"type": "node26",
+		"api": "nodejs-ipc",
+		"apiVersion": "0.0.0",
+		"entrypoint": "../src/main.js"
+	},
+	"legacyIds": [],
+	"manufacturer": "Foton",
+	"products": ["Foton"],
+	"keywords": ["lighting", "dmx", "art-net", "sacn", "osc"]
+}

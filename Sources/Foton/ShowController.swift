@@ -140,6 +140,31 @@ final class ShowController {
     }
 
     var grandMaster = 1.0
+    /// Scales every phaser and marker movement (1 = normal).
+    var speedMaster = 1.0
+    @ObservationIgnored private var clock = EffectClock()
+    @ObservationIgnored private var tapTempo = TapTempo()
+    @ObservationIgnored private var lastTick: Double?
+
+    /// Beat position for a blinking tempo light.
+    var beatPhase: Double {
+        _ = liveRevision
+        return clock.beats - clock.beats.rounded(.down)
+    }
+
+    /// Registers a tap; two or more set the BPM and line effects up with the beat.
+    func tap() {
+        if let bpm = tapTempo.tap(at: now) {
+            storage.bpm = (bpm * 10).rounded() / 10
+            structureRevision &+= 1
+        }
+        clock.alignBeat()
+    }
+
+    func setBPM(_ bpm: Double) {
+        storage.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
+        structureRevision &+= 1
+    }
     var blackout = false
     var defaultFadeTime = 2.0
     /// Last rendered frames, for the DMX monitor.
@@ -161,6 +186,41 @@ final class ShowController {
 
     @ObservationIgnored private var autosaveTimer: Timer?
     @ObservationIgnored private var launched = false
+
+    /// OSC / MIDI / Companion control.
+    @ObservationIgnored let remote = RemoteControl()
+
+    /// Art-Net nodes found by the last poll.
+    private(set) var nodes: [ArtNetNode] = []
+    private(set) var discovering = false
+
+    /// Sends an ArtPoll from the selected interface and lists the nodes that answer.
+    func discoverNodes() {
+        guard !discovering else { return }
+        let settings = storage.output
+        let iface = settings.interface.flatMap { name in NetworkInterface.list().first { $0.name == name } }
+        let broadcast = iface?.broadcast ?? (settings.host.hasSuffix(".255") ? settings.host : "255.255.255.255")
+        discovering = true
+        Task.detached {
+            let found = ArtNetPoll.discover(interface: settings.interface, broadcast: broadcast, timeout: 2)
+            await MainActor.run {
+                self.nodes = found
+                self.discovering = false
+            }
+        }
+    }
+
+    /// Sends `universe` to a specific IP (empty host removes the route).
+    func setRoute(universe: Int, host: String) {
+        show.output.routes.removeAll { $0.universe == universe }
+        if !host.isEmpty { show.output.routes.append(UniverseRoute(universe: universe, host: host)) }
+        show.output.routes.sort { $0.universe < $1.universe }
+    }
+
+    /// App universe that carries an Art-Net port-address, given the offset setting.
+    func appUniverse(forPortAddress address: Int) -> Int {
+        address + 1 - storage.output.artNetOffset
+    }
 
     init() {
         timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.frameRate, repeats: true) { [weak self] _ in
@@ -206,6 +266,8 @@ final class ShowController {
     private func tick() {
         let time = now
         var moved = false
+        clock.advance(by: min(max(time - (lastTick ?? time), 0), 0.25), speed: speedMaster, bpm: storage.bpm)
+        lastTick = time
 
         if let mf = markerFade {
             let x = mf.fade > 0 ? min(max((time - mf.start - mf.delay) / mf.fade, 0), 1) : (time - mf.start >= mf.delay ? 1 : 0)
@@ -220,14 +282,15 @@ final class ShowController {
                 structureRevision &+= 1
             }
         }
-        markerPositions = Dictionary(storage.markers.map { ($0.id, $0.spatial.position(time: time)) },
+        markerPositions = Dictionary(storage.markers.map { ($0.id, $0.spatial.position(time: clock.seconds)) },
                                      uniquingKeysWith: { a, _ in a })
         if storage.markers.contains(where: { $0.spatial.effect != .none }) { moved = true }
 
         mixedFixtures = Mixer.mix(storage.fixtures, playbacks: Array(playbacks.values), time: time)
         let previous = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         var composed = Composer.compose(base: mixedFixtures, programmer: programmerStorage, presets: storage.presetPool,
-                                        phasers: storage.phasers, markers: markerPositions, time: time, previous: previous)
+                                        phasers: storage.phasers, markers: markerPositions, time: clock.seconds, beats: clock.beats,
+                                        previous: previous)
         if highlight {
             for i in composed.indices where selection.contains(composed[i].id) {
                 composed[i].state = Self.openWhite(composed[i], from: composed[i].state)
@@ -293,6 +356,7 @@ final class ShowController {
             var f = Fixture(name: "\(namePrefix) \(existing + n + 1)", profile: profile, modeIndex: modeIndex,
                             universe: universe, address: address,
                             position: Vec3(startX + Double(n) * spacing, height, 0))
+            f.number = show.nextFixtureNumber
             if height < 0.5 { f.rotation = Vec3(0, 0, 180) } // on the floor, beam up
             show.fixtures.append(f)
             added.append(f.id)
@@ -351,6 +415,7 @@ final class ShowController {
             var copy = f
             copy.id = UUID()
             copy.name = f.name + " copia"
+            copy.number = show.nextFixtureNumber
             copy.position.x += 0.5
             if let a = show.nextFreeAddress(universe: f.universe, footprint: f.footprint) { copy.address = a }
             show.fixtures.append(copy)
@@ -815,28 +880,23 @@ final class ShowController {
 
     /// Stores the programmer as a cue (tracking: only what's in the programmer), then plays it and clears.
     @discardableResult
-    func storeCue(number: Int? = nil, list id: UUID? = nil) -> String {
+    func storeCue(number: Double? = nil, list id: UUID? = nil) -> String {
         guard let listID = id ?? selectedList?.id,
               let li = storage.cueLists.firstIndex(where: { $0.id == listID }) else { return "No hay lista de cues" }
         let list = storage.cueLists[li]
         let current = playbacks[listID]?.cueIndex
-        let index: Int
-        let isUpdate: Bool
-        if let number, list.cues.indices.contains(number - 1) {
-            index = number - 1
-            isUpdate = true
-        } else {
-            index = number.map { min($0 - 1, list.cues.count) } ?? (current.map { $0 + 1 } ?? list.cues.count)
-            isUpdate = false
-        }
+        // An existing number merges into that cue; otherwise a new cue goes in at its number.
+        let existing = number.flatMap { list.index(ofNumber: $0) }
+        let cueNumber = number ?? list.numberAfter(current ?? (list.cues.isEmpty ? nil : list.cues.count - 1))
+        let isUpdate = existing != nil
 
         let modes = storage.modes
         let programmed = Set(programmerStorage.entries.keys)
         let order = selectionOrder.filter(programmed.contains)
             + storage.fixtures.map(\.id).filter { programmed.contains($0) && !selectionOrder.contains($0) }
 
-        // Markers and phasers are stored only when they differ from what the list already tracks.
-        let before = index - 1
+        // Markers and phasers are stored only when they differ from what the list tracks just before.
+        let before = existing.map { $0 - 1 } ?? ((list.cues.firstIndex { $0.number > cueNumber } ?? list.cues.count) - 1)
         let trackedMarkers = before >= 0 ? list.trackedMarkers(upTo: before) : [:]
         let markerChanges = Dictionary(storage.markers.compactMap { m in
             trackedMarkers[m.id] == m.spatial ? nil : (m.id, m.spatial)
@@ -850,8 +910,9 @@ final class ShowController {
         }
 
         var lists = storage.cueLists
-        if isUpdate {
-            var cue = lists[li].cues[index]
+        let index: Int
+        if let existing {
+            var cue = lists[li].cues[existing]
             for (fid, values) in programmerStorage.entries {
                 guard let mode = modes[fid] else { continue }
                 cue.values[fid, default: FixtureValues()].merge(values, mode: mode)
@@ -859,16 +920,47 @@ final class ShowController {
             cue.order += order.filter { !cue.order.contains($0) }
             cue.markers.merge(markerChanges) { _, new in new }
             if let phaserChange { cue.phasers = phaserChange }
-            lists[li].cues[index] = cue
+            lists[li].cues[existing] = cue
+            index = existing
         } else {
-            let cue = Cue(name: "Cue \(list.cues.count + 1)", fade: defaultFadeTime, values: programmerStorage.entries,
+            var cue = Cue(name: "Cue \(Cue.format(cueNumber))", fade: defaultFadeTime, values: programmerStorage.entries,
                           order: order, markers: markerChanges, phasers: phaserChange)
-            lists[li].cues.insert(cue, at: index)
+            cue.number = cueNumber
+            index = lists[li].insert(cue)
         }
         show.cueLists = lists
         programmerStorage.clear()
         fire(list: listID, index: index, fadeOverride: 0)
-        return isUpdate ? "Cue \(index + 1) actualizada en \(list.name)" : "Cue \(index + 1) grabada en \(list.name)"
+        let label = Cue.format(cueNumber)
+        return isUpdate ? "Cue \(label) actualizada en \(list.name)" : "Cue \(label) grabada en \(list.name)"
+    }
+
+    /// Changes a cue's number and keeps the list sorted. Refuses numbers already used.
+    @discardableResult
+    func setCueNumber(list listID: UUID, cue cueID: UUID, to number: Double) -> Bool {
+        guard number > 0, let li = show.cueLists.firstIndex(where: { $0.id == listID }),
+              show.cueLists[li].index(ofNumber: number) == nil,
+              let ci = show.cueLists[li].cues.firstIndex(where: { $0.id == cueID }) else { return false }
+        let currentID = playbacks[listID]?.cueIndex.map { show.cueLists[li].cues[$0].id }
+        var list = show.cueLists[li]
+        var cue = list.cues.remove(at: ci)
+        cue.number = number
+        list.insert(cue)
+        show.cueLists[li] = list
+        keepPlaying(listID, at: currentID)
+        return true
+    }
+
+    func renumberList(_ listID: UUID) {
+        guard let li = show.cueLists.firstIndex(where: { $0.id == listID }) else { return }
+        show.cueLists[li].renumber()
+    }
+
+    /// After reordering, the playback should still point at the same cue.
+    private func keepPlaying(_ listID: UUID, at cueID: UUID?) {
+        guard let cueID, let index = storage.cueLists.first(where: { $0.id == listID })?.cues.firstIndex(where: { $0.id == cueID }),
+              let cue = storage.cueLists.first(where: { $0.id == listID })?.cues[index] else { return }
+        playbacks[listID]?.relabel(index: index, cue: cue)
     }
 
     func updateCue(list listID: UUID, cue cueID: UUID, _ change: (inout Cue) -> Void) {
@@ -879,8 +971,8 @@ final class ShowController {
 
     /// Merges the programmer into an existing cue.
     func mergeProgrammer(into cueID: UUID, list listID: UUID) {
-        guard let index = show.cueLists.first(where: { $0.id == listID })?.cues.firstIndex(where: { $0.id == cueID }) else { return }
-        storeCue(number: index + 1, list: listID)
+        guard let cue = show.cueLists.first(where: { $0.id == listID })?.cues.first(where: { $0.id == cueID }) else { return }
+        storeCue(number: cue.number, list: listID)
     }
 
     func deleteCue(list listID: UUID, cue cueID: UUID) {
@@ -896,7 +988,14 @@ final class ShowController {
         guard let li = show.cueLists.firstIndex(where: { $0.id == listID }),
               let ci = show.cueLists[li].cues.firstIndex(where: { $0.id == cueID }),
               show.cueLists[li].cues.indices.contains(ci + offset) else { return }
-        show.cueLists[li].cues.swapAt(ci, ci + offset)
+        let currentID = playbacks[listID]?.cueIndex.map { show.cueLists[li].cues[$0].id }
+        var list = show.cueLists[li]
+        let a = list.cues[ci].number, b = list.cues[ci + offset].number
+        list.cues[ci].number = b
+        list.cues[ci + offset].number = a
+        list.cues.swapAt(ci, ci + offset)
+        show.cueLists[li] = list
+        keepPlaying(listID, at: currentID)
     }
 
     func addList() {
@@ -939,9 +1038,13 @@ final class ShowController {
         let fixtures = storage.fixtures
         switch command {
         case .select(let numbers, let add):
-            let missing = numbers.filter { !fixtures.indices.contains($0 - 1) }
-            guard missing.isEmpty else { throw fail("No existe la luminaria \(missing[0]) (hay \(fixtures.count))") }
-            select(numbers.map { fixtures[$0 - 1].id }, add: add)
+            let byNumber = Dictionary(fixtures.map { ($0.number, $0.id) }, uniquingKeysWith: { a, _ in a })
+            let found = numbers.compactMap { byNumber[$0] }
+            // Ranges may skip gaps (1 thru 10 with 4 missing); a single missing number is an error.
+            guard !found.isEmpty, numbers.count > 1 || found.count == 1 else {
+                throw fail("No existe la luminaria \(numbers.first ?? 0)")
+            }
+            select(found, add: add)
             return nil
         case .selectGroup(let n):
             let groups = storage.groups
@@ -978,8 +1081,8 @@ final class ShowController {
             return nil
         case .goto(let cue, let list):
             guard let id = listID(number: list), let l = self.list(id) else { throw fail("No existe la lista \(list ?? 0)") }
-            guard l.cues.indices.contains(cue - 1) else { throw fail("La lista \(l.name) no tiene cue \(cue)") }
-            fire(list: id, index: cue - 1)
+            guard let index = l.index(ofNumber: cue) else { throw fail("La lista \(l.name) no tiene cue \(Cue.format(cue))") }
+            fire(list: id, index: index)
             return nil
         case .off(let list):
             guard let id = listID(number: list) else { throw fail("No existe la lista \(list ?? 0)") }
@@ -999,11 +1102,11 @@ final class ShowController {
             followSelected(markers[marker - 1].id)
             return "Siguen a \(markers[marker - 1].name)"
         case .deleteCue(let cue, let list):
-            guard let id = listID(number: list), let l = self.list(id), l.cues.indices.contains(cue - 1) else {
+            guard let id = listID(number: list), let l = self.list(id), let index = l.index(ofNumber: cue) else {
                 throw fail("No existe esa cue")
             }
-            deleteCue(list: id, cue: l.cues[cue - 1].id)
-            return "Cue \(cue) borrada"
+            deleteCue(list: id, cue: l.cues[index].id)
+            return "Cue \(Cue.format(cue)) borrada"
         case .deletePreset(let feature, let number):
             guard let group = FeatureGroup(number: feature) else { throw fail("Tipo de preset inválido") }
             let pool = storage.presets(for: group)
@@ -1231,6 +1334,8 @@ final class ShowController {
     func launch() {
         guard !launched else { return }
         launched = true
+        remote.controller = self
+        remote.start()
         if recoverAutosave() { return }
         if reopenLastShow, let last = recentFiles.first, FileManager.default.fileExists(atPath: last.path), load(last) {
             return

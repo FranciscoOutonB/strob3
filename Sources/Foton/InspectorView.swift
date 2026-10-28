@@ -348,6 +348,18 @@ private struct PlacementSection: View {
     var body: some View {
         Section("Patch y ubicación") {
             if single {
+                let duplicates = controller.show.duplicateFixtureNumbers
+                LabeledContent("Número") {
+                    HStack {
+                        TextField("", value: selectedBinding(controller, first, get: \.number, set: { $0.number = max(1, $1) }),
+                                  format: .number.grouping(.never))
+                            .frame(width: 60)
+                        if duplicates.contains(first.number) {
+                            Label("repetido", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
+                        }
+                    }
+                }
+                .help("Número para la línea de comandos (p. ej. 101 thru 104)")
                 TextField("Nombre", text: selectedBinding(controller, first, get: \.name, set: { $0.name = $1 }))
                 Picker("Modo", selection: selectedBinding(controller, first, get: \.modeIndex, set: { $0.modeIndex = $1 })) {
                     ForEach(first.profile.modes.indices, id: \.self) { i in

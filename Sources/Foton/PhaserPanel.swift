@@ -75,7 +75,23 @@ private struct PhaserCard: View {
                 .labelsHidden()
 
             }
-            row("Velocidad", value: bind(\.speed), in: 0...2, text: "\(phaser.speed.formatted(.number.precision(.fractionLength(2)))) Hz")
+            HStack {
+                Toggle("BPM", isOn: bind(\.bpmSync))
+                    .help("Sincroniza con el tempo del show (tap)")
+                if phaser.bpmSync {
+                    Picker("", selection: bind(\.beatsPerCycle)) {
+                        ForEach([0.5, 1, 2, 4, 8, 16, 32], id: \.self) { beats in
+                            Text(beats < 1 ? "½ tiempo" : "\(Int(beats)) \(beats == 1 ? "tiempo" : "tiempos")").tag(beats)
+                        }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
+                    Text("por ciclo").foregroundStyle(.secondary)
+                }
+            }
+            if !phaser.bpmSync {
+                row("Velocidad", value: bind(\.speed), in: 0...2, text: "\(phaser.speed.formatted(.number.precision(.fractionLength(2)))) Hz")
+            }
             let range = phaser.attribute.valueRange
             row(phaser.attribute == .targetCircle ? "Radio mín" : "Desde", value: bind(\.low), in: range,
                 text: phaser.attribute.format(phaser.low))

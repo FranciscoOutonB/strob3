@@ -656,3 +656,212 @@ import simd
         #expect(udp.bind(to: nil))
     }
 }
+
+@Suite struct NumberingTests {
+    @Test func legacyCuesGetNumbers() throws {
+        var list = CueList(name: "L", cues: [Cue(name: "a"), Cue(name: "b")])
+        #expect(list.cues.map(\.number) == [1, 2])
+        list.cues[1].number = 0
+        let back = try JSONDecoder().decode(CueList.self, from: JSONEncoder().encode(list))
+        #expect(back.cues.map(\.number) == [1, 2])
+    }
+
+    @Test func numberAfterFindsAGap() {
+        var list = CueList(name: "L", cues: [Cue(name: "a"), Cue(name: "b"), Cue(name: "c")]) // 1 2 3
+        #expect(list.numberAfter(2) == 4)
+        #expect(list.numberAfter(0) == 1.5)       // between 1 and 2
+        var half = Cue(name: "x")
+        half.number = 1.5
+        let i = list.insert(half)
+        #expect(i == 1 && list.cues.map(\.number) == [1, 1.5, 2, 3])
+        #expect(list.numberAfter(1) == 1.75)
+        #expect(list.index(ofNumber: 1.5) == 1)
+        list.renumber()
+        #expect(list.cues.map(\.number) == [1, 2, 3, 4])
+        #expect(Cue.format(1.5) == "1.5" && Cue.format(2) == "2")
+    }
+
+    @Test func fixtureNumbersForOldShows() throws {
+        var show = Show()
+        show.fixtures = (0..<3).map { Fixture(name: "F\($0)", profile: BuiltInLibrary.dimmer) }
+        show.fixtures[1].number = 101
+        var json = try JSONSerialization.jsonObject(with: JSONEncoder().encode(show)) as! [String: Any]
+        var fixtures = json["fixtures"] as! [[String: Any]]
+        fixtures[0]["number"] = nil
+        fixtures[2]["number"] = nil
+        json["fixtures"] = fixtures
+        let back = try JSONDecoder().decode(Show.self, from: JSONSerialization.data(withJSONObject: json))
+        #expect(back.fixtures.map(\.number) == [1, 101, 2])
+        #expect(back.nextFixtureNumber == 102 && back.duplicateFixtureNumbers.isEmpty)
+    }
+
+    @Test func decimalCuesInCommands() throws {
+        #expect(try CommandParser.parse("goto cue 1.5") == [.goto(cue: 1.5, list: nil)])
+        #expect(try CommandParser.parse("store cue 2.25 seq 2") == [.storeCue(2.25, list: 2)])
+        #expect(try CommandParser.parse("delete cue 3") == [.deleteCue(3, list: nil)])
+    }
+}
+
+@Suite struct TempoTests {
+    @Test func tapAverages() {
+        var tap = TapTempo()
+        #expect(tap.tap(at: 0) == nil)
+        #expect(tap.tap(at: 0.5) == 120)
+        #expect(tap.tap(at: 1.0) == 120)
+        #expect(tap.tap(at: 10) == nil) // long pause starts over
+        #expect(abs(tap.tap(at: 11)! - 60) < 1e-9)
+    }
+
+    @Test func clockAndSyncedPhaser() {
+        var clock = EffectClock()
+        clock.advance(by: 1, speed: 1, bpm: 120)     // 2 beats
+        clock.advance(by: 1, speed: 0.5, bpm: 120)   // +1 beat at half speed
+        #expect(clock.seconds == 1.5 && clock.beats == 3)
+        var p = Phaser(name: "P", fixtureIDs: [], attribute: .dimmer, spread: 0)
+        p.bpmSync = true
+        p.beatsPerCycle = 4
+        #expect(p.phase(time: 99, beats: clock.beats, index: 0, count: 1) == 0.75)
+        clock.advance(by: 0.1, speed: 1, bpm: 120)
+        clock.alignBeat()
+        #expect(clock.beats == 3)
+    }
+}
+
+@Suite struct NetworkControlTests {
+    @Test func routesPickHostPerUniverse() {
+        var s = OutputSettings()
+        s.host = "2.255.255.255"
+        s.routes = [UniverseRoute(universe: 2, host: "10.0.0.20")]
+        #expect(s.host(for: 1) == "2.255.255.255" && s.host(for: 2) == "10.0.0.20")
+    }
+
+    @Test func artPollPackets() {
+        let poll = ArtNetPoll.packet()
+        #expect(poll.count == 14 && poll[8] == 0x00 && poll[9] == 0x20)
+        var reply = [UInt8](repeating: 0, count: 239)
+        reply.replaceSubrange(0..<8, with: Array("Art-Net".utf8) + [0])
+        reply[8] = 0x00; reply[9] = 0x21
+        reply.replaceSubrange(10..<14, with: [2, 0, 0, 5])
+        reply[18] = 1; reply[19] = 2                      // net 1, subnet 2
+        reply.replaceSubrange(26..<30, with: Array("Node".utf8))
+        reply[173] = 2                                    // two ports
+        reply[174] = 0x80; reply[175] = 0x80              // both output DMX
+        reply[190] = 0; reply[191] = 3
+        let node = ArtNetPoll.parseReply(reply)!
+        #expect(node.ip == "2.0.0.5" && node.shortName == "Node")
+        #expect(node.universes == [0x120, 0x123])
+        #expect(ArtNetPoll.parseReply(Array(reply.prefix(100))) == nil)
+    }
+
+    @Test func oscRoundTripAndBundles() {
+        let m = OSCMessage("/foton/exec/2/level", [.float(0.5), .int(3), .string("hola"), .bool(true)])
+        #expect(OSC.parse(OSC.encode(m)) == [m])
+        let inner = OSC.encode(OSCMessage("/foton/go"))
+        var bundle = Array("#bundle".utf8) + [0] + [UInt8](repeating: 0, count: 8)
+        bundle += withUnsafeBytes(of: UInt32(inner.count).bigEndian) { Array($0) } + inner
+        #expect(OSC.parse(bundle) == [OSCMessage("/foton/go")])
+    }
+
+    @Test func oscActions() {
+        #expect(OSC.action(for: OSCMessage("/foton/go")) == .go(list: nil))
+        #expect(OSC.action(for: OSCMessage("/foton/go", [.float(0)])) == nil) // button release
+        #expect(OSC.action(for: OSCMessage("/foton/exec/2/level", [.float(75)])) == .level(list: 2, 0.75))
+        #expect(OSC.action(for: OSCMessage("/foton/goto", [.float(1.5), .int(2)])) == .gotoCue(1.5, list: 2))
+        #expect(OSC.action(for: OSCMessage("/foton/preset/4/2", [.int(1)])) == .preset(feature: 4, number: 2))
+        #expect(OSC.action(for: OSCMessage("/foton/cmd", [.string("1 thru 4 at 50")])) == .command("1 thru 4 at 50"))
+        #expect(OSC.action(for: OSCMessage("/foton/blackout")) == .blackout(nil))
+        #expect(OSC.action(for: OSCMessage("/otra/cosa")) == nil)
+    }
+
+    @Test func statusSendsOnlyChanges() {
+        var s = RemoteStatus()
+        s.executors = [RemoteStatus.Executor(name: "Principal", cueNumber: "1", cueName: "Abre", level: 1, active: true)]
+        var t = s
+        t.bpm = 128
+        t.executors[0].cueNumber = "2"
+        let changed = t.changes(since: s).map(\.address)
+        #expect(Set(changed) == ["/foton/state/bpm", "/foton/state/exec/1/cue"])
+        #expect(t.changes(since: nil).count == s.messages().count)
+    }
+
+    @Test func midiMapping() {
+        let map = MIDIMap.standard
+        #expect(map.action(for: MIDIEvent(status: 0x90, data1: 60, data2: 100)!) == .go(list: nil))
+        #expect(map.action(for: MIDIEvent(status: 0x90, data1: 60, data2: 0)!) == nil)       // note off
+        #expect(map.action(for: MIDIEvent(status: 0xB0, data1: 2, data2: 127)!) == .level(list: 2, 1))
+        #expect(map.action(for: MIDIEvent(status: 0x90, data1: 37, data2: 90)!) == .go(list: 2))
+        #expect(map.action(for: MIDIEvent(status: 0x91, data1: 60, data2: 100)!) == nil)     // other channel
+        #expect(MIDIEvent(status: 0xE0, data1: 0, data2: 0) == nil)
+    }
+}
+
+@Suite struct CompanionCompatibilityTests {
+    static func bytes(_ hex: String) -> [UInt8] {
+        stride(from: 0, to: hex.count, by: 2).map {
+            let i = hex.index(hex.startIndex, offsetBy: $0)
+            return UInt8(hex[i..<hex.index(i, offsetBy: 2)], radix: 16)!
+        }
+    }
+
+    /// Bytes produced by companion-module-foton/src/osc.js (Node).
+    @Test func decodesWhatTheModuleSends() {
+        let level = OSC.parse(Self.bytes("2f666f746f6e2f657865632f322f6c6576656c002c6600003f400000"))
+        #expect(level == [OSCMessage("/foton/exec/2/level", [.float(0.75)])])
+        #expect(OSC.action(for: level[0]) == .level(list: 2, 0.75))
+        let goto = OSC.parse(Self.bytes("2f666f746f6e2f676f746f002c6669003fc0000000000002"))
+        #expect(OSC.action(for: goto[0]) == .gotoCue(1.5, list: 2))
+    }
+
+    @Test func encodesWhatTheModuleReads() {
+        let state = OSC.encode(OSCMessage("/foton/state/exec/1/cue", [.string("2.5")]))
+        #expect(state == Self.bytes("2f666f746f6e2f73746174652f657865632f312f637565002c730000322e3500"))
+    }
+
+    @Test func serverRepliesToTheSender() throws {
+        let replied = DispatchSemaphore(value: 0)
+        let received = ManagedBox<[OSCMessage]>([])
+        var server: OSCServer?
+        server = try OSCServer(port: 0) { messages, sender in
+            received.value += messages
+            server?.send(OSC.encode(OSCMessage("/foton/state/bpm", [.float(128)])), to: sender)
+            replied.signal()
+        }
+        let port = server!.port
+        #expect(port != 0)
+
+        // A client socket, like Companion's: sends from an ephemeral port and listens for the answer there.
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 2, tv_usec: 0)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        var dest = sockaddr_in()
+        dest.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        dest.sin_family = sa_family_t(AF_INET)
+        dest.sin_port = port.bigEndian
+        inet_pton(AF_INET, "127.0.0.1", &dest.sin_addr)
+        let packet = OSC.encode(OSCMessage("/foton/subscribe"))
+        _ = packet.withUnsafeBytes { buf in
+            withUnsafePointer(to: &dest) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                sendto(fd, buf.baseAddress, buf.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            } }
+        }
+        #expect(replied.wait(timeout: .now() + 2) == .success)
+        #expect(received.value == [OSCMessage("/foton/subscribe")])
+        var buffer = [UInt8](repeating: 0, count: 512)
+        let n = recv(fd, &buffer, buffer.count, 0)
+        #expect(n > 0)
+        #expect(OSC.parse(Array(buffer[0..<max(n, 0)])) == [OSCMessage("/foton/state/bpm", [.float(128)])])
+        server = nil
+    }
+}
+
+/// Mutable box shared with a callback in tests.
+final class ManagedBox<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: T
+    init(_ value: T) { _value = value }
+    var value: T {
+        get { lock.lock(); defer { lock.unlock() }; return _value }
+        set { lock.lock(); _value = newValue; lock.unlock() }
+    }
+}

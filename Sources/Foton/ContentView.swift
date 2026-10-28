@@ -16,6 +16,7 @@ struct ContentView: View {
     @State private var mode: StageMode = .plan
     @State private var bottom: BottomPanel = .faders
     @State private var showOutput = false
+    @State private var showRemote = false
 
     var body: some View {
         NavigationSplitView {
@@ -62,6 +63,8 @@ struct ContentView: View {
             }
             ToolbarItemGroup {
                 PatchToolbarButton()
+                Button { showRemote = true } label: { Label("Control remoto", systemImage: "dot.radiowaves.left.and.right") }
+                    .help("OSC, MIDI y Companion")
                 OutputStatus(showSettings: $showOutput)
                 Picker("Panel", selection: $bottom) {
                     Label("Faders", systemImage: "slider.vertical.3").tag(BottomPanel.faders)
@@ -76,6 +79,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showOutput) { OutputSettingsView() }
+        .sheet(isPresented: $showRemote) { RemoteControlView() }
         .navigationTitle(controller.showName + (controller.hasUnsavedChanges ? " — Editado" : ""))
     }
 }
@@ -145,6 +149,46 @@ struct OutputSettingsView: View {
                     Text("255.255.255.255 o vacío = multicast (239.255.x.y) por la interfaz elegida, o la IP del receptor.")
                         .font(.caption).foregroundStyle(.secondary)
                     Stepper("Prioridad: \(output.sacnPriority)", value: $controller.show.output.sacnPriority, in: 0...200)
+                }
+            }
+            Section("Ruteo por universo") {
+                ForEach(output.routes) { route in
+                    HStack {
+                        Text("Universo \(route.universe)").frame(width: 100, alignment: .leading)
+                        TextField("IP", text: Binding(get: { route.host },
+                                                      set: { controller.setRoute(universe: route.universe, host: $0) }))
+                        Button { controller.setRoute(universe: route.universe, host: "") } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                HStack {
+                    Button("Añadir ruta") {
+                        let used = Set(output.routes.map(\.universe))
+                        let next = Set(controller.show.fixtures.map(\.universe)).union([1]).sorted().first { !used.contains($0) }
+                            ?? (used.max() ?? 0) + 1
+                        controller.setRoute(universe: next, host: output.host)
+                    }
+                    Spacer()
+                    Button(controller.discovering ? "Buscando…" : "Buscar nodos Art-Net") { controller.discoverNodes() }
+                        .disabled(controller.discovering)
+                }
+                Text("Los universos sin ruta van al destino general. Buscar nodos envía un ArtPoll por la interfaz elegida.")
+                    .font(.caption).foregroundStyle(.secondary)
+                ForEach(controller.nodes) { node in
+                    HStack(alignment: .top) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("\(node.shortName.isEmpty ? "Nodo" : node.shortName) · \(node.ip)")
+                            Text(node.longName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text("Universos Art-Net: " + node.universes.map(String.init).joined(separator: ", ")
+                                 + " → en Foton: " + node.universes.map { String(controller.appUniverse(forPortAddress: $0)) }.joined(separator: ", "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Button("Rutear aquí") {
+                            for u in node.universes { controller.setRoute(universe: controller.appUniverse(forPortAddress: u), host: node.ip) }
+                        }
+                        .disabled(node.universes.isEmpty)
+                    }
                 }
             }
             Section("Interfaz DMX USB") {

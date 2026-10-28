@@ -25,11 +25,18 @@ public struct OutputSettings: Codable, Hashable, Sendable {
     /// Serial device path, e.g. /dev/cu.usbserial-EN123456.
     public var usbDevice: String?
     public var usbUniverse = 1
+    /// Per-universe destinations (a node's IP); universes without a route use `host`.
+    public var routes: [UniverseRoute] = []
 
     public init() {}
 
+    /// Destination for a universe on the network.
+    public func host(for universe: Int) -> String {
+        routes.first { $0.universe == universe && !$0.host.isEmpty }?.host ?? host
+    }
+
     private enum CodingKeys: String, CodingKey {
-        case enabled, proto, host, artNetOffset, sacnPriority, interface, usbEnabled, usbDevice, usbUniverse
+        case enabled, proto, host, artNetOffset, sacnPriority, interface, usbEnabled, usbDevice, usbUniverse, routes
     }
 
     /// Fields added later are optional so older shows keep opening.
@@ -45,6 +52,19 @@ public struct OutputSettings: Codable, Hashable, Sendable {
         usbEnabled = try c.decodeIfPresent(Bool.self, forKey: .usbEnabled) ?? d.usbEnabled
         usbDevice = try c.decodeIfPresent(String.self, forKey: .usbDevice)
         usbUniverse = try c.decodeIfPresent(Int.self, forKey: .usbUniverse) ?? d.usbUniverse
+        routes = try c.decodeIfPresent([UniverseRoute].self, forKey: .routes) ?? []
+    }
+}
+
+/// Sends one universe to a specific IP (an Art-Net node or sACN receiver).
+public struct UniverseRoute: Codable, Hashable, Identifiable, Sendable {
+    public var universe: Int
+    public var host: String
+    public var id: Int { universe }
+
+    public init(universe: Int, host: String) {
+        self.universe = universe
+        self.host = host
     }
 }
 
@@ -275,12 +295,13 @@ public final class DMXOutput: @unchecked Sendable {
             switch settings.proto {
             case .artNet:
                 let packet = DMXPacket.artDmx(universe: max(0, universe - 1 + settings.artNetOffset), sequence: sequence, data: data)
-                ok = udp.send(packet, host: settings.host, port: 6454) && ok
+                ok = udp.send(packet, host: settings.host(for: universe), port: 6454) && ok
             case .sACN:
                 let packet = DMXPacket.sacn(universe: universe, sequence: sequence, priority: settings.sacnPriority,
                                             cid: cid, sourceName: "Foton", data: data)
-                let host = settings.host.isEmpty || settings.host == "255.255.255.255"
-                    ? DMXPacket.sacnMulticastAddress(universe: universe) : settings.host
+                let routed = settings.host(for: universe)
+                let host = routed.isEmpty || routed == "255.255.255.255"
+                    ? DMXPacket.sacnMulticastAddress(universe: universe) : routed
                 ok = udp.send(packet, host: host, port: 5568) && ok
             }
         }

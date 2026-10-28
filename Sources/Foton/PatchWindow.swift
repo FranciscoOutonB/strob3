@@ -291,7 +291,7 @@ private struct PatchFixtureList: View {
                 HStack(spacing: 6) {
                     RoundedRectangle(cornerRadius: 3).fill(patchColor(for: f.profile)).frame(width: 10, height: 18)
                     VStack(alignment: .leading, spacing: 1) {
-                        Text("\(number + 1)  \(f.name)").lineLimit(1)
+                        Text("\(f.number)  \(f.name)").lineLimit(1)
                         Text("\(f.mode.name) · \(f.footprint) ch").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
