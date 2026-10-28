@@ -1082,3 +1082,91 @@ final class ManagedBox<T>: @unchecked Sendable {
         #expect(DBParse.waveformPreview([UInt8](repeating: 0xFF, count: 900)).count == 400)
     }
 }
+
+@Suite struct SongStructureTests {
+    /// A PSSI tagged section with (beat, kind, fill beat) entries.
+    static func pssi(mood: Int, end: Int, entries: [(Int, Int, Int?)], masked: Bool) -> [UInt8] {
+        var b = [UInt8](repeating: 0, count: 0x20 + entries.count * 0x18)
+        func put(_ o: Int, _ v: Int, _ n: Int) { for i in 0..<n { b[o + i] = UInt8((v >> (8 * (n - 1 - i))) & 0xFF) } }
+        b.replaceSubrange(0..<4, with: Array("PSSI".utf8))
+        put(4, 0x20, 4); put(8, b.count, 4); put(0x0C, 0x18, 4); put(0x10, entries.count, 2)
+        put(0x12, mood, 2); put(0x1A, end, 2)
+        for (i, e) in entries.enumerated() {
+            let o = 0x20 + i * 0x18
+            put(o, i + 1, 2); put(o + 2, e.0, 2); put(o + 4, e.1, 2)
+            if let fill = e.2 { b[o + 0x15] = 1; put(o + 0x16, fill, 2) }
+        }
+        if masked {
+            for o in 0x12..<b.count { b[o] ^= SongStructure.maskBase[(o - 0x12) % 19] &+ UInt8(entries.count) }
+        }
+        return b
+    }
+
+    static let grid = (0..<600).map { BeatGridEntry(beatInBar: $0 % 4 + 1, bpm: 120, timeMs: 1000 + $0 * 500) }
+
+    @Test func parsesPlainAndMasked() {
+        let entries = [(1, 1, nil), (33, 2, Optional(57)), (65, 5, nil), (129, 3, nil), (161, 6, nil)]
+        for masked in [false, true] {
+            let s = SongStructure.parse(Self.pssi(mood: 1, end: 193, entries: entries, masked: masked), beatGrid: Self.grid)
+            #expect(s?.mood == .high)
+            #expect(s?.phrases.map(\.kind) == [.intro, .up, .chorus, .down, .outro])
+            #expect(s?.phrases[1].startMs == 1000 + 32 * 500 && s?.phrases[1].endBeat == 65)
+            #expect(s?.phrases[1].fillBeat == 57 && s?.phrases[1].fillMs == 1000 + 56 * 500)
+            #expect(s?.phrases.last?.endBeat == 193 && s?.phrases[2].bars == 16)
+            #expect(s?.phrase(at: 1000 + 70 * 500)?.kind == .chorus)
+        }
+        #expect(SongStructure.parse(Array("PWV5".utf8) + [UInt8](repeating: 0, count: 40), beatGrid: []) == nil)
+    }
+
+    @Test func midMoodNames() {
+        let s = SongStructure.parse(Self.pssi(mood: 2, end: 100, entries: [(1, 1, nil), (17, 3, nil), (49, 8, nil), (81, 9, nil)],
+                                              masked: false), beatGrid: Self.grid)
+        #expect(s?.phrases.map(\.name) == ["Intro", "Verse 2", "Bridge", "Chorus"])
+    }
+
+    @Test func colorWaveformAndTagNumbers() {
+        var tag = Array("PWV5".utf8) + [0, 0, 0, 0x18] + [0, 0, 0, 0x1C] + [0, 0, 0, 2] + [0, 0, 0, 2] + [0, 0, 0, 0]
+        tag += [0xFF, 0x7C, 0x00, 0x04]
+        #expect(DBParse.colorWaveform(tag) == [0xFF7C, 0x0004])
+        #expect(DBParse.tagNumber("PWV4") == 878_073_680)
+        #expect(DBParse.tagNumber("EXT") == 5_527_621)
+    }
+
+    @Test func blocksFireRulesAssignmentsAndFills() {
+        let s = SongStructure.parse(Self.pssi(mood: 1, end: 193, entries: [(1, 1, nil), (33, 2, 57), (65, 5, nil)], masked: true),
+                                    beatGrid: Self.grid)
+        let key = TrackKey(player: 1, slot: 3, trackType: 1, rekordboxID: 9)
+        var rules = PhraseKind.allCases.map { PhraseRule(kind: $0) }
+        rules[rules.firstIndex { $0.kind == .chorus }!].command = "goto cue 3"
+        rules[rules.firstIndex { $0.kind == .fill }!].command = "group 2 at full"
+        var tracker = PhraseTracker()
+        func step(_ ms: Int, _ assignments: [Int: String] = [:]) -> [String] {
+            tracker.update(key: key, structure: s, positionMs: ms, rules: rules, assignments: assignments).map(\.command)
+        }
+        #expect(step(28_000).isEmpty)                         // arms
+        #expect(step(29_100) == ["group 2 at full"])          // fill of the Up block at beat 57 = 29 000 ms
+        #expect(step(32_990).isEmpty)
+        #expect(step(33_010) == ["goto cue 3"])               // Chorus at beat 65 = 33 000 ms
+        _ = step(10_000)                                      // seek back
+        #expect(step(10_500).isEmpty)
+        _ = tracker.update(key: key, structure: s, positionMs: 32_900, rules: rules, assignments: [:])
+        #expect(step(33_000, [3: "goto cue 7"]) == ["goto cue 7"]) // per-track assignment wins
+    }
+
+    @Test func oldShowlistsDecode() throws {
+        let json = #"{"tracks": [{"title": "A", "artist": "", "offsetMs": 0, "triggers": []}], "rate": "25"}"#
+        let list = try JSONDecoder().decode(Showlist.self, from: Data(json.utf8))
+        #expect(list.tracks[0].blockAssignments.isEmpty && list.rate == .fps25 && list.blocksEnabled)
+        #expect(list.phraseRules.count == PhraseKind.allCases.count)
+        var edited = list
+        edited.tracks[0].blockAssignments[2] = "go"
+        let back = try JSONDecoder().decode(Showlist.self, from: JSONEncoder().encode(edited))
+        #expect(back.tracks[0].blockAssignments[2] == "go")
+    }
+
+    @Test func simulatedTracksHaveStructure() {
+        let t = DJLinkSimulator.makeTrack("X", "Y", bpm: 128, seconds: 360)
+        #expect(t.structure?.phrases.map(\.kind).prefix(3) == [.intro, .up, .chorus])
+        #expect(t.colorWaveform.count == t.waveformDetail.count)
+    }
+}

@@ -215,6 +215,28 @@ public enum DBParse {
         return (0..<400).map { blob[$0 * 2] & 0x1F }
     }
 
+    /// PWV5 color detail tagged section: header length at 4, count at 0x10, 2-byte entries.
+    public static func colorWaveform(_ tag: [UInt8]) -> [UInt16] {
+        guard tag.count >= 0x18, Array(tag[0..<4]) == Array("PWV5".utf8) else { return [] }
+        let header = be(tag, 4, 4)
+        let count = be(tag, 0x10, 4)
+        return (0..<count).compactMap { i in
+            let o = header + i * 2
+            return o + 1 < tag.count ? UInt16(tag[o]) << 8 | UInt16(tag[o + 1]) : nil
+        }
+    }
+
+    static func be(_ b: [UInt8], _ offset: Int, _ size: Int) -> Int {
+        guard offset >= 0, offset + size <= b.count else { return 0 }
+        return b[offset..<offset + size].reduce(0) { $0 << 8 | Int($1) }
+    }
+
+    /// Analysis tag names and file extensions are sent as byte-reversed numbers ("PWV4" → 0x34565750).
+    public static func tagNumber(_ text: String) -> UInt32 {
+        let bytes = Array(text.utf8.prefix(4)) + [UInt8](repeating: 0, count: max(0, 4 - text.utf8.count))
+        return bytes.reversed().reduce(0) { $0 << 8 | UInt32($1) }
+    }
+
     /// Detail: 19 leading bytes, then one byte per half-frame.
     public static func waveformDetail(_ blob: [UInt8]) -> [UInt8] {
         blob.count > 19 ? Array(blob[19...]) : []
@@ -320,6 +342,15 @@ public final class DBServerClient {
         return r.type == 0x4A02 ? DBParse.waveformDetail(r.arguments[safe: 3]?.bytes ?? []) : []
     }
 
+    /// A section of the track's rekordbox analysis files ("PSSI" in "EXT", "PWV5" in "EXT"…), as a tagged
+    /// section starting at its fourcc.
+    public func analysisTag(_ tag: String, file: String, slot: Int, trackType: Int, id: Int) throws -> [UInt8]? {
+        let r = try request(0x2C04, [dmst(Self.menuMain, slot: slot, trackType: trackType), .number4(UInt32(id)),
+                                     .number4(DBParse.tagNumber(tag)), .number4(DBParse.tagNumber(file))])
+        guard r.type == 0x4F02, let blob = r.arguments[safe: 3]?.bytes, blob.count > 4 else { return nil }
+        return Array(blob[4...]) // the first 4 bytes are a length
+    }
+
     /// Everything about a track, best effort: each part that fails is left empty.
     public static func fetch(ip: String, key: TrackKey, device: UInt8) throws -> TrackMetadata {
         let port = try port(ip: ip)
@@ -330,6 +361,12 @@ public final class DBServerClient {
         t.cues = (try? client.cues(slot: key.slot, trackType: key.trackType, id: key.rekordboxID)) ?? []
         t.waveformPreview = (try? client.waveformPreview(slot: key.slot, trackType: key.trackType, id: key.rekordboxID)) ?? []
         t.waveformDetail = (try? client.waveformDetail(slot: key.slot, trackType: key.trackType, id: key.rekordboxID)) ?? []
+        if let tag = try? client.analysisTag("PWV5", file: "EXT", slot: key.slot, trackType: key.trackType, id: key.rekordboxID) {
+            t.colorWaveform = DBParse.colorWaveform(tag)
+        }
+        if let tag = try? client.analysisTag("PSSI", file: "EXT", slot: key.slot, trackType: key.trackType, id: key.rekordboxID) {
+            t.structure = SongStructure.parse(tag, beatGrid: t.beatGrid, bpm: t.bpm)
+        }
         return t
     }
 

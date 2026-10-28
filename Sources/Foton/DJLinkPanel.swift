@@ -98,6 +98,10 @@ private struct PlayerCard: View {
             }
             WaveformDetailView(player: player, positionMs: position)
                 .frame(height: 38)
+            if let structure = meta?.structure {
+                StructureBar(structure: structure, durationMs: (meta?.durationSeconds ?? 0) * 1000, positionMs: position)
+                    .frame(height: 16)
+            }
             WaveformPreviewView(metadata: meta, positionMs: position)
                 .frame(height: 30)
             if controller.djlink.simulate {
@@ -191,21 +195,38 @@ private struct WaveformDetailView: View {
     var body: some View {
         Canvas { ctx, size in
             ctx.fill(Path(CGRect(origin: .zero, size: size)), with: .color(.black.opacity(0.5)))
-            guard let m = player.metadata, let position = positionMs, !m.waveformDetail.isEmpty else { return }
+            guard let m = player.metadata, let position = positionMs, !m.waveformDetail.isEmpty || !m.colorWaveform.isEmpty else { return }
+            let useColor = !m.colorWaveform.isEmpty
+            let count = useColor ? m.colorWaveform.count : m.waveformDetail.count
             let start = Double(position) - Self.windowMs / 2
             let pxPerMs = size.width / Self.windowMs
             let mid = size.height / 2
             let step = max(1, Int((Self.windowMs * 0.15) / Double(size.width)))
             var segment = max(0, Int(start * 0.15))
-            let last = min(m.waveformDetail.count - 1, Int((start + Self.windowMs) * 0.15))
+            let last = min(count - 1, Int((start + Self.windowMs) * 0.15))
             while segment <= last {
-                let byte = m.waveformDetail[segment]
-                let h = CGFloat(byte & 0x1F) / 31 * mid
-                let white = Double(byte >> 5) / 7
                 let x = (Double(segment) / 0.15 - start) * pxPerMs
+                let h: CGFloat
+                let color: Color
+                if useColor {
+                    let v = m.colorWaveform[segment]
+                    h = CGFloat((v >> 2) & 0x1F) / 31 * mid
+                    color = Color(red: Double(v >> 13 & 7) / 7, green: Double(v >> 10 & 7) / 7, blue: Double(v >> 7 & 7) / 7)
+                } else {
+                    let byte = m.waveformDetail[segment]
+                    h = CGFloat(byte & 0x1F) / 31 * mid
+                    let white = Double(byte >> 5) / 7
+                    color = Color(red: 0.3 + 0.7 * white, green: 0.55 + 0.45 * white, blue: 1)
+                }
                 ctx.fill(Path(CGRect(x: x, y: mid - h, width: max(CGFloat(step) / 0.15 * pxPerMs, 1), height: h * 2)),
-                         with: .color(Color(red: 0.3 + 0.7 * white, green: 0.55 + 0.45 * white, blue: 1)))
+                         with: .color(color))
                 segment += step
+            }
+            // Block starts.
+            for phrase in m.structure?.phrases ?? [] where Double(phrase.startMs) >= start && Double(phrase.startMs) <= start + Self.windowMs {
+                let x = (Double(phrase.startMs) - start) * pxPerMs
+                let (r, g, b) = phrase.kind.rgb
+                ctx.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(Color(red: r, green: g, blue: b)))
             }
             // Beat lines (downbeats brighter) from the grid.
             for beat in m.beatGrid where Double(beat.timeMs) >= start && Double(beat.timeMs) <= start + Self.windowMs {
@@ -226,6 +247,7 @@ private struct WaveformDetailView: View {
 /// Timecode readout, source and rate, and the showlist entry of the playing track with its triggers.
 private struct TimeEnginePanel: View {
     @Environment(ShowController.self) private var controller
+    @AppStorage("djlinkTab") private var tab = 0
 
     var body: some View {
         let showlist = controller.show.showlist
@@ -253,9 +275,17 @@ private struct TimeEnginePanel: View {
             .controlSize(.small)
             Text(controller.timeSourceDescription).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             if let last = controller.lastTrigger {
-                Text("Último trigger: \(last)").font(.caption).foregroundStyle(.orange).lineLimit(1)
+                Text("Último: \(last)").font(.caption).foregroundStyle(.orange).lineLimit(1)
             }
-            Divider()
+            Picker("", selection: $tab) {
+                Text("Triggers").tag(0)
+                Text("Bloques").tag(1)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            if tab == 1 {
+                BlocksEditor()
+            } else {
             if let track {
                 HStack {
                     Text(track.title).font(.callout.bold()).lineLimit(1)
@@ -294,8 +324,136 @@ private struct TimeEnginePanel: View {
                 }
             }
             .controlSize(.small)
+            }
         }
         .padding(10)
+    }
+}
+
+/// Colored song blocks across the track, the current one outlined.
+private struct StructureBar: View {
+    let structure: SongStructure
+    let durationMs: Int
+    let positionMs: Int?
+
+    var body: some View {
+        Canvas { ctx, size in
+            let total = Double(max(durationMs, structure.phrases.last?.endMs ?? 1, 1))
+            for phrase in structure.phrases {
+                let x0 = CGFloat(Double(phrase.startMs) / total) * size.width
+                let x1 = CGFloat(Double(phrase.endMs) / total) * size.width
+                let rect = CGRect(x: x0, y: 0, width: max(x1 - x0 - 1, 1), height: size.height)
+                let (r, g, b) = phrase.kind.rgb
+                let current = positionMs.map { $0 >= phrase.startMs && $0 < phrase.endMs } ?? false
+                ctx.fill(Path(roundedRect: rect, cornerRadius: 2), with: .color(Color(red: r, green: g, blue: b).opacity(current ? 1 : 0.55)))
+                if current { ctx.stroke(Path(roundedRect: rect, cornerRadius: 2), with: .color(.white), lineWidth: 1.5) }
+                if rect.width > 34 {
+                    ctx.draw(Text(phrase.name).font(.system(size: 9, weight: .semibold)).foregroundStyle(.black.opacity(0.8)),
+                             at: CGPoint(x: rect.midX, y: rect.midY))
+                }
+            }
+        }
+        .help(structure.phrases.map { "\($0.name) (\($0.bars) compases)" }.joined(separator: " · "))
+    }
+}
+
+/// Global rules per block kind, and per-block assignments for the playing track.
+private struct BlocksEditor: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        let showlist = controller.show.showlist
+        let player = controller.timeSourcePlayer
+        let structure = player?.metadata?.structure
+        let track = controller.currentShowTrack
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Toggle("Bloques activos", isOn: Binding(get: { showlist.blocksEnabled },
+                                                        set: { v in controller.show.showlist.blocksEnabled = v }))
+                Spacer()
+                if let block = controller.currentBlock {
+                    Text("Ahora: \(block.name)").font(.caption.bold()).foregroundStyle(color(block.kind))
+                }
+            }
+            .controlSize(.small)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Para todos los temas").font(.caption.bold()).foregroundStyle(.secondary)
+                    ForEach(PhraseKind.allCases, id: \.self) { kind in
+                        let rule = showlist.rule(for: kind)
+                        HStack(spacing: 6) {
+                            RoundedRectangle(cornerRadius: 2).fill(color(kind)).frame(width: 10, height: 14)
+                            Text(kind.label).font(.caption).frame(width: 92, alignment: .leading)
+                            TextField(kind == .fill ? "al empezar el fill…" : "comando al entrar…", text: Binding(
+                                get: { rule.command }, set: { v in controller.setPhraseRule(kind) { $0.command = v } }))
+                                .font(.caption.monospaced())
+                            CueAssignMenu { command in controller.setPhraseRule(kind) { $0.command = command } }
+                            Toggle("", isOn: Binding(get: { rule.enabled }, set: { v in controller.setPhraseRule(kind) { $0.enabled = v } }))
+                                .labelsHidden()
+                        }
+                    }
+                    Divider().padding(.vertical, 2)
+                    if let structure, let player {
+                        Text("Este track: \(player.metadata?.title ?? "") (manda sobre la regla)")
+                            .font(.caption.bold()).foregroundStyle(.secondary).lineLimit(1)
+                        ForEach(structure.phrases, id: \.index) { phrase in
+                            let current = controller.currentBlock?.index == phrase.index
+                            HStack(spacing: 6) {
+                                RoundedRectangle(cornerRadius: 2).fill(color(phrase.kind)).frame(width: 10, height: 14)
+                                Text("\(phrase.index). \(phrase.name)").font(.caption.weight(current ? .bold : .regular))
+                                    .frame(width: 72, alignment: .leading)
+                                Text(clock(phrase.startMs) + " · \(phrase.bars)c").font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary).frame(width: 58, alignment: .leading)
+                                TextField(showlist.rule(for: phrase.kind).command.isEmpty ? "sin asignar" : showlist.rule(for: phrase.kind).command,
+                                          text: Binding(get: { track?.blockAssignments[phrase.index] ?? "" },
+                                                        set: { v in controller.assignBlock(phrase.index, command: v) }))
+                                    .font(.caption.monospaced())
+                                CueAssignMenu { command in controller.assignBlock(phrase.index, command: command) }
+                            }
+                            .padding(.vertical, 1)
+                            .background(current ? Color.accentColor.opacity(0.15) : .clear)
+                        }
+                    } else {
+                        Text(player == nil ? "Sin player de referencia." : "Este track no trae análisis de frases (actívalo en rekordbox: Phrase).")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+                .textFieldStyle(.roundedBorder)
+                .controlSize(.small)
+            }
+        }
+    }
+
+    private func color(_ kind: PhraseKind) -> Color {
+        let (r, g, b) = kind.rgb
+        return Color(red: r, green: g, blue: b)
+    }
+
+    private func clock(_ ms: Int) -> String {
+        let s = max(ms, 0) / 1000
+        return String(format: "%d:%02d", s / 60, s % 60)
+    }
+}
+
+/// Menu of Foton cues; picking one gives its "goto cue" command.
+private struct CueAssignMenu: View {
+    @Environment(ShowController.self) private var controller
+    let onPick: (String) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(controller.cueCommands, id: \.command) { item in
+                Button(item.label) { onPick(item.command) }
+            }
+            if controller.cueCommands.isEmpty { Text("No hay cues grabadas") }
+            Divider()
+            Button("Quitar") { onPick("") }
+        } label: {
+            Image(systemName: "list.number")
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Asignar una cue de Foton")
     }
 }
 

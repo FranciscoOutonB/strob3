@@ -184,6 +184,10 @@ public struct TrackMetadata: Codable, Hashable, Sendable {
     public var waveformPreview: [UInt8] = []
     /// 150 per second: low 5 bits height, top 3 bits whiteness.
     public var waveformDetail: [UInt8] = []
+    /// 150 per second, color (PWV5): bits 15–13 red, 12–10 green, 9–7 blue, 6–2 height.
+    public var colorWaveform: [UInt16] = []
+    /// Phrase analysis: intro, build, drop, break…
+    public var structure: SongStructure?
 
     public init() {}
 

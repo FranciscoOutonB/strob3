@@ -208,6 +208,9 @@ final class ShowController {
     /// Pro DJ Link players and the time engine that follows them.
     @ObservationIgnored let djlink = DJLinkService()
     @ObservationIgnored private var triggerTracker = TriggerTracker()
+    @ObservationIgnored private var phraseTracker = PhraseTracker()
+    /// Block the time source is in, refreshed at UI rate.
+    private(set) var currentBlock: SongPhrase?
     /// Time engine readout, refreshed at UI rate.
     private(set) var timecode = "--:--:--:--"
     private(set) var timeSourceDescription = "Sin player"
@@ -376,7 +379,20 @@ final class ShowController {
         } else {
             _ = triggerTracker.update(track: nil, positionMs: nil)
         }
+        let structure = player?.metadata?.structure
+        if storage.showlist.blocksEnabled {
+            let events = phraseTracker.update(key: player?.trackKey, structure: structure, positionMs: position,
+                                              rules: storage.showlist.phraseRules, assignments: track?.blockAssignments ?? [:])
+            for event in events {
+                runCommand(event.command)
+                lastTrigger = (event.isFill ? "Fill de \(event.phrase.name)" : event.phrase.name) + " → \(event.command)"
+            }
+        } else {
+            _ = phraseTracker.update(key: nil, structure: nil, positionMs: nil, rules: [], assignments: [:])
+        }
         guard uiFrame else { return }
+        let block = position.flatMap { structure?.phrase(at: $0) }
+        if block != currentBlock { currentBlock = block }
         let text = position.map { storage.showlist.rate.format((track?.offsetMs ?? 0) + $0) } ?? "--:--:--:--"
         if text != timecode { timecode = text }
         let description = player.map { p in
@@ -447,6 +463,27 @@ final class ShowController {
 
     func deleteTrigger(track trackID: UUID, trigger id: UUID) {
         updateShowTrack(trackID) { $0.triggers.removeAll { $0.id == id } }
+    }
+
+    // MARK: - Song blocks
+
+    func setPhraseRule(_ kind: PhraseKind, _ change: (inout PhraseRule) -> Void) {
+        guard let i = show.showlist.phraseRules.firstIndex(where: { $0.kind == kind }) else { return }
+        change(&show.showlist.phraseRules[i])
+    }
+
+    /// Assigns a command to one block of the playing track (empty clears it, so the global rule applies).
+    func assignBlock(_ index: Int, command: String) {
+        guard let track = addCurrentTrackToShowlist() else { return }
+        let trimmed = command.trimmingCharacters(in: .whitespaces)
+        updateShowTrack(track.id) { $0.blockAssignments[index] = trimmed.isEmpty ? nil : trimmed }
+    }
+
+    /// Commands for every cue of every list, for quick assignment menus.
+    var cueCommands: [(label: String, command: String)] {
+        show.cueLists.enumerated().flatMap { n, list in
+            list.cues.map { cue in ("\(list.name) · \(cue.numberText) \(cue.name)", "goto cue \(cue.numberText) seq \(n + 1)") }
+        }
     }
 
     // MARK: - Patch editing

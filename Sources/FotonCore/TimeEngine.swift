@@ -55,12 +55,27 @@ public struct ShowTrack: Codable, Hashable, Identifiable, Sendable {
     /// Timecode at the start of the track (ms): the track's position is added to it.
     public var offsetMs: Int
     public var triggers: [TrackTrigger] = []
+    /// Commands for specific blocks of this track, by phrase index. Wins over the global block rules.
+    public var blockAssignments: [Int: String] = [:]
 
     public init(title: String, artist: String, rekordboxID: Int? = nil, offsetMs: Int = 0) {
         self.title = title
         self.artist = artist
         self.rekordboxID = rekordboxID
         self.offsetMs = offsetMs
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, title, artist, rekordboxID, offsetMs, triggers, blockAssignments }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        artist = try c.decodeIfPresent(String.self, forKey: .artist) ?? ""
+        rekordboxID = try c.decodeIfPresent(Int.self, forKey: .rekordboxID)
+        offsetMs = try c.decodeIfPresent(Int.self, forKey: .offsetMs) ?? 0
+        triggers = try c.decodeIfPresent([TrackTrigger].self, forKey: .triggers) ?? []
+        blockAssignments = try c.decodeIfPresent([Int: String].self, forKey: .blockAssignments) ?? [:]
     }
 
     public func matches(_ metadata: TrackMetadata?, rekordboxID id: Int?) -> Bool {
@@ -85,8 +100,34 @@ public struct Showlist: Codable, Hashable, Sendable {
     /// Follow the tempo master: show BPM and beat phase lock to the DJ.
     public var followMasterBPM = true
     public var triggersEnabled = true
+    /// Fire commands when song blocks start (rekordbox phrase analysis).
+    public var blocksEnabled = true
+    /// One rule per block kind; empty commands do nothing.
+    public var phraseRules: [PhraseRule] = PhraseKind.allCases.map { PhraseRule(kind: $0) }
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case tracks, source, rate, followMasterBPM, triggersEnabled, blocksEnabled, phraseRules
+    }
+
+    /// Fields added later are optional so shows keep opening.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        tracks = try c.decodeIfPresent([ShowTrack].self, forKey: .tracks) ?? []
+        source = try c.decodeIfPresent(TimeSource.self, forKey: .source) ?? .master
+        rate = try c.decodeIfPresent(TimecodeRate.self, forKey: .rate) ?? .fps30
+        followMasterBPM = try c.decodeIfPresent(Bool.self, forKey: .followMasterBPM) ?? true
+        triggersEnabled = try c.decodeIfPresent(Bool.self, forKey: .triggersEnabled) ?? true
+        blocksEnabled = try c.decodeIfPresent(Bool.self, forKey: .blocksEnabled) ?? true
+        let rules = try c.decodeIfPresent([PhraseRule].self, forKey: .phraseRules) ?? []
+        // Keep one rule per kind, adding kinds introduced later.
+        phraseRules = PhraseKind.allCases.map { kind in rules.first { $0.kind == kind } ?? PhraseRule(kind: kind) }
+    }
+
+    public func rule(for kind: PhraseKind) -> PhraseRule {
+        phraseRules.first { $0.kind == kind } ?? PhraseRule(kind: kind)
+    }
 
     public func track(for metadata: TrackMetadata?, rekordboxID: Int?) -> ShowTrack? {
         tracks.first { $0.matches(metadata, rekordboxID: rekordboxID) }
@@ -184,6 +225,28 @@ public struct DJLinkSimulator: Sendable {
             let height = Int((8 + 20 * section * (1 - inBeat)).rounded())
             let whiteness = inBeat < 0.15 ? 6 : 2
             return UInt8(whiteness << 5 | min(height, 31))
+        }
+        // Phrase analysis like rekordbox's "high" mood: Intro, Up, Chorus, Down, Up, Chorus, Outro.
+        let blocks: [(PhraseKind, String, Int)] = [(.intro, "Intro", 1), (.up, "Up", 65), (.chorus, "Chorus", 129),
+                                                   (.down, "Down", 257), (.up, "Up", 289), (.chorus, "Chorus", 321),
+                                                   (.outro, "Outro", 449)]
+        let lastBeat = beats + 1
+        t.structure = SongStructure(mood: .high, phrases: blocks.enumerated().compactMap { n, block in
+            let start = block.2
+            guard start < lastBeat else { return nil }
+            let end = n + 1 < blocks.count ? min(blocks[n + 1].2, lastBeat) : lastBeat
+            let fill = end - start >= 32 ? end - 8 : nil
+            func at(_ b: Int) -> Int { b <= beats ? beat(b) : Int(Double(b - 1) * beatMs) }
+            return SongPhrase(index: n + 1, kind: block.0, name: block.1, startBeat: start, endBeat: end, fillBeat: fill,
+                              startMs: at(start), endMs: at(end), fillMs: fill.map(at))
+        })
+        // Color waveform: reddish kicks, bluer in the break.
+        t.colorWaveform = t.waveformDetail.enumerated().map { i, byte in
+            let height = UInt16(byte & 0x1F)
+            let ms = i * 1000 / 150
+            let inBreak = t.structure?.phrase(at: ms)?.kind == .down
+            let (r, g, b): (UInt16, UInt16, UInt16) = inBreak ? (2, 3, 7) : (byte >> 5 > 4 ? (7, 3, 2) : (3, 5, 7))
+            return r << 13 | g << 10 | b << 7 | height << 2
         }
         t.waveformPreview = (0..<400).map { col in
             let start = col * segments / 400, end = max(start + 1, (col + 1) * segments / 400)
