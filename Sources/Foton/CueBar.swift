@@ -28,6 +28,13 @@ struct CueBar: View {
             .buttonStyle(.borderedProminent)
             .disabled(programmed == 0)
             .help("Suelta los valores del programmer y vuelve lo que reproducen las cues (⌘K)")
+            Toggle(isOn: $controller.highlight) { Text("Highlight") }
+                .toggleStyle(.button)
+                .tint(.yellow)
+                .help("La selección a full, blanco y abierta mientras esté activo (⇧⌘H). Con ⌘] / ⌘[ recorres una a una.")
+            Button("Locate") { controller.locate() }
+                .help("Pone la selección a full, blanco, abierta y en home, en el programmer (⇧⌘L)")
+                .disabled(controller.selection.isEmpty)
             Divider().frame(height: 22)
             Picker("Lista", selection: Binding(get: { list?.id }, set: { controller.selectedListID = $0 })) {
                 ForEach(Array(lists.enumerated()), id: \.element.id) { n, l in

@@ -4,7 +4,7 @@ import FotonCore
 extension ShowController {
     /// Truss of moving heads plus floor PARs, with markers, referenced presets and two cue lists.
     func loadDemo() {
-        newShow()
+        startEmptyShow()
         let wash = BuiltInLibrary.profiles.first { $0.name == "Cabeza móvil Wash RGBW" }!
         let spot = BuiltInLibrary.profiles.first { $0.name == "Cabeza móvil Spot" }!
         let par = BuiltInLibrary.profiles.first { $0.name == "PAR RGBW" }!
@@ -112,5 +112,6 @@ extension ShowController {
         selectedListID = s.cueLists[0].id
         fire(list: s.cueLists[0].id, index: 0, fadeOverride: 0)
         selection = []
+        markClean()
     }
 }

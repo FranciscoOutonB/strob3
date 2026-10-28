@@ -76,7 +76,7 @@ struct ContentView: View {
             }
         }
         .sheet(isPresented: $showOutput) { OutputSettingsView() }
-        .navigationTitle(controller.fileURL?.deletingPathExtension().lastPathComponent ?? "Foton")
+        .navigationTitle(controller.showName + (controller.hasUnsavedChanges ? " — Editado" : ""))
     }
 }
 

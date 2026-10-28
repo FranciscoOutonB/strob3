@@ -21,9 +21,78 @@ final class ShowController {
             return storage
         }
         set {
+            willEdit()
             storage = newValue
             structureRevision &+= 1
         }
+    }
+
+    // MARK: - Undo
+
+    private struct Snapshot {
+        var show: Show
+        var programmer: Programmer
+    }
+
+    @ObservationIgnored private var undoStack: [Snapshot] = []
+    @ObservationIgnored private var redoStack: [Snapshot] = []
+    @ObservationIgnored private var lastCheckpoint = Date.distantPast
+    @ObservationIgnored private var restoring = false
+    /// Show edited since it was opened or saved.
+    private(set) var hasUnsavedChanges = false
+    private(set) var canUndo = false
+    private(set) var canRedo = false
+
+    static let undoLimit = 200
+
+    /// Records the state before an edit. Edits closer than half a second (a drag, a slider) form one step.
+    private func willEdit(affectsShow: Bool = true) {
+        guard !restoring else { return }
+        if affectsShow && !hasUnsavedChanges { hasUnsavedChanges = true }
+        let now = Date()
+        defer { lastCheckpoint = now }
+        guard now.timeIntervalSince(lastCheckpoint) > 0.5 else { return }
+        undoStack.append(Snapshot(show: storage, programmer: programmerStorage))
+        if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
+        redoStack.removeAll()
+        updateUndoFlags()
+    }
+
+    private func updateUndoFlags() {
+        if canUndo != !undoStack.isEmpty { canUndo = !undoStack.isEmpty }
+        if canRedo != !redoStack.isEmpty { canRedo = !redoStack.isEmpty }
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(Snapshot(show: storage, programmer: programmerStorage))
+        restore(previous)
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(Snapshot(show: storage, programmer: programmerStorage))
+        restore(next)
+    }
+
+    private func restore(_ snapshot: Snapshot) {
+        restoring = true
+        defer { restoring = false }
+        storage = snapshot.show
+        programmerStorage = snapshot.programmer
+        lastCheckpoint = .distantPast // the next edit always starts a new step
+        let ids = Set(storage.fixtures.map(\.id))
+        selection = selection.filter(ids.contains)
+        hasUnsavedChanges = true
+        structureRevision &+= 1
+        updateUndoFlags()
+    }
+
+    private func resetUndo() {
+        undoStack.removeAll()
+        redoStack.removeAll()
+        lastCheckpoint = .distantPast
+        updateUndoFlags()
     }
 
     var selection: Set<UUID> = [] {
@@ -90,10 +159,15 @@ final class ShowController {
     /// How often animating views refresh while the engine is moving things.
     static let uiRate = 20.0
 
+    @ObservationIgnored private var autosaveTimer: Timer?
+    @ObservationIgnored private var launched = false
+
     init() {
-        loadDemo()
         timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.frameRate, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
+        }
+        autosaveTimer = Timer.scheduledTimer(withTimeInterval: Self.autosaveInterval, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.autosave() }
         }
     }
 
@@ -152,8 +226,13 @@ final class ShowController {
 
         mixedFixtures = Mixer.mix(storage.fixtures, playbacks: Array(playbacks.values), time: time)
         let previous = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
-        let composed = Composer.compose(base: mixedFixtures, programmer: programmerStorage, presets: storage.presetPool,
+        var composed = Composer.compose(base: mixedFixtures, programmer: programmerStorage, presets: storage.presetPool,
                                         phasers: storage.phasers, markers: markerPositions, time: time, previous: previous)
+        if highlight {
+            for i in composed.indices where selection.contains(composed[i].id) {
+                composed[i].state = Self.openWhite(composed[i], from: composed[i].state)
+            }
+        }
         moved = composed != outputFixtures || moved
         outputFixtures = composed
         let rendered = DMXRenderer.render(composed, grandMaster: grandMaster, blackout: blackout)
@@ -188,6 +267,7 @@ final class ShowController {
 
     /// Applies `change` to every selected fixture (patch and placement).
     func updateSelected(_ change: (inout Fixture) -> Void) {
+        willEdit()
         for i in storage.fixtures.indices where selection.contains(storage.fixtures[i].id) {
             change(&storage.fixtures[i])
         }
@@ -196,6 +276,7 @@ final class ShowController {
 
     func update(_ id: UUID, _ change: (inout Fixture) -> Void) {
         guard let i = storage.fixtures.firstIndex(where: { $0.id == id }) else { return }
+        willEdit()
         change(&storage.fixtures[i])
         structureRevision &+= 1
     }
@@ -230,6 +311,7 @@ final class ShowController {
 
     /// Moves fixtures to new universe/address pairs in one edit. Addresses are clamped so the footprint fits.
     func repatch(_ moves: [UUID: (universe: Int, address: Int)]) {
+        willEdit()
         for i in storage.fixtures.indices {
             guard let move = moves[storage.fixtures[i].id] else { continue }
             let footprint = storage.fixtures[i].footprint
@@ -281,6 +363,7 @@ final class ShowController {
 
     /// Edits the programmer for every selected fixture.
     func program(_ change: (inout ProgrammerValues, Fixture) -> Void) {
+        willEdit(affectsShow: false)
         for f in storage.fixtures where selection.contains(f.id) {
             var values = programmerStorage[f.id]
             change(&values, f)
@@ -290,6 +373,7 @@ final class ShowController {
     }
 
     func clearProgrammer() {
+        willEdit(affectsShow: false)
         programmerStorage.clear()
         structureRevision &+= 1
     }
@@ -305,6 +389,99 @@ final class ShowController {
             f.state.tilt = live.state.tilt
         }
         return f
+    }
+
+    // MARK: - Selection tools
+
+    /// Set that Next/Previous step through (the selection when stepping started, or the whole patch).
+    @ObservationIgnored private var stepSet: [UUID] = []
+
+    /// Selects the next (or previous) fixture of the step set, one at a time, like a console's Next/Prev.
+    func step(_ direction: Int) {
+        let all = storage.fixtures.map(\.id)
+        if selectionOrder.count > 1 || stepSet.isEmpty || !stepSet.contains(where: selection.contains) {
+            stepSet = selectionOrder.count > 1 ? selectionOrder : all
+        }
+        stepSet = stepSet.filter(Set(all).contains)
+        guard !stepSet.isEmpty else { return }
+        let current = selectionOrder.count == 1 ? stepSet.firstIndex(of: selectionOrder[0]) : nil
+        let next = current.map { ($0 + direction + stepSet.count) % stepSet.count } ?? (direction > 0 ? 0 : stepSet.count - 1)
+        select([stepSet[next]])
+    }
+
+    /// Back to the whole set Next/Previous was stepping through.
+    func selectStepSet() {
+        guard !stepSet.isEmpty else { return }
+        select(stepSet)
+    }
+
+    /// Keeps every other fixture of the selection order: odd = 1st, 3rd…, even = 2nd, 4th…
+    func selectAlternate(odd: Bool) {
+        let ids = selectionOrder.enumerated().filter { ($0.offset % 2 == 0) == odd }.map(\.element)
+        guard !ids.isEmpty else { return }
+        select(ids)
+    }
+
+    func invertSelection() {
+        select(storage.fixtures.map(\.id).filter { !selection.contains($0) })
+    }
+
+    /// Adds every fixture of the same model as the selection.
+    func selectSameType() {
+        let profiles = Set(selectedFixtures.map(\.profile.id))
+        guard !profiles.isEmpty else { return }
+        select(storage.fixtures.filter { profiles.contains($0.profile.id) }.map(\.id))
+    }
+
+    // MARK: - Highlight and Locate
+
+    /// While on, selected fixtures go full, white and open on the output (the programmer isn't touched).
+    var highlight = false
+
+    /// Full, white, shutter open, no gobo/color wheel/prism: the "find this fixture" look.
+    static func openWhite(_ f: Fixture, from state: FixtureState) -> FixtureState {
+        var s = state
+        s[.intensity] = 1
+        for kind in [ChannelKind.red, .green, .blue, .white] where f.mode.has(kind) { s[kind] = 1 }
+        for kind in [ChannelKind.cyan, .magenta, .yellow, .amber, .uv, .lime] where f.mode.has(kind) { s[kind] = 0 }
+        for channel in f.mode.channels where channel.fineLevel == 0 {
+            switch channel.kind {
+            case .shutter: s.raw[channel.name] = openShutterValue(channel)
+            case .gobo, .colorWheel, .prism: s.raw[channel.name] = channel.ranges.first?.start ?? 0
+            default: break
+            }
+        }
+        return s
+    }
+
+    /// The start of a range labelled open, otherwise the channel default.
+    static func openShutterValue(_ channel: ChannelDefinition) -> Int {
+        if let open = channel.ranges.first(where: { $0.label.lowercased().contains("abierto") || $0.label.lowercased() == "open" }) {
+            return open.start
+        }
+        return channel.defaultValue
+    }
+
+    /// Puts the selection at full, white, open and home position into the programmer.
+    func locate() {
+        program { p, f in
+            guard let current = self.programmedFixture(f.id) else { return }
+            let s = Self.openWhite(f, from: current.state)
+            for kind in [ChannelKind.intensity, .red, .green, .blue, .white, .cyan, .magenta, .yellow, .amber, .uv, .lime]
+            where kind == .intensity || f.mode.has(kind) {
+                p.values[kind] = s[kind]
+            }
+            for channel in f.mode.channels where channel.fineLevel == 0 {
+                if let raw = s.raw[channel.name], [.shutter, .gobo, .colorWheel, .prism].contains(channel.kind) {
+                    p.raw[channel.name] = raw
+                }
+            }
+            if f.profile.isMovingHead {
+                p.pan = 0
+                p.tilt = 0
+                p.follow = Follow.none
+            }
+        }
     }
 
     // MARK: - Color
@@ -886,43 +1063,217 @@ final class ShowController {
         commandFeedback = nil
     }
 
-    func newShow() {
-        show = Show()
-        fileURL = nil
+    /// Replaces the whole show (no prompts): clean, no undo history.
+    private func replaceShow(_ newShow: Show, url: URL?) {
+        restoring = true
+        storage = newShow
+        restoring = false
+        fileURL = url
+        structureRevision &+= 1
         resetRuntime()
+        markClean()
+    }
+
+    /// Starts an empty show without asking (used to build the demo).
+    func startEmptyShow() {
+        replaceShow(Show(), url: nil)
+    }
+
+    func markClean() {
+        hasUnsavedChanges = false
+        resetUndo()
+        removeAutosave()
+    }
+
+    func newShow() {
+        guard confirmDiscardChanges() else { return }
+        startEmptyShow()
+    }
+
+    func openDemo() {
+        guard confirmDiscardChanges() else { return }
+        loadDemo()
     }
 
     func openShow() {
+        guard confirmDiscardChanges() else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        load(url)
+    }
+
+    func openShow(at url: URL) {
+        guard confirmDiscardChanges() else { return }
+        load(url)
+    }
+
+    @discardableResult
+    private func load(_ url: URL) -> Bool {
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            forgetRecent(url)
+            alert("No se encontró el show", "\(url.path) ya no existe; se quitó de Recientes.")
+            return false
+        }
         do {
-            show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: url))
-            fileURL = url
-            resetRuntime()
+            replaceShow(try JSONDecoder().decode(Show.self, from: Data(contentsOf: url)), url: url)
+            noteRecent(url)
+            return true
         } catch {
             alert("No se pudo abrir el show", error.localizedDescription)
+            return false
         }
     }
 
-    func saveShow(as: Bool = false) {
+    /// Returns true if the show was written.
+    @discardableResult
+    func saveShow(as: Bool = false) -> Bool {
         var url = fileURL
         if url == nil || `as` {
             let panel = NSSavePanel()
             panel.allowedContentTypes = [.json]
-            panel.nameFieldStringValue = "Show.foton.json"
-            guard panel.runModal() == .OK else { return }
+            panel.nameFieldStringValue = "\(showName == "Sin título" ? "Show" : showName).foton.json"
+            guard panel.runModal() == .OK else { return false }
             url = panel.url
         }
-        guard let url else { return }
+        guard let url else { return false }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
-            try encoder.encode(show).write(to: url)
+            try encoder.encode(show).write(to: url, options: .atomic)
             fileURL = url
+            noteRecent(url)
+            hasUnsavedChanges = false
+            removeAutosave()
+            return true
         } catch {
             alert("No se pudo guardar", error.localizedDescription)
+            return false
         }
+    }
+
+    /// Asks to save unsaved changes. Returns false if the user cancels.
+    func confirmDiscardChanges() -> Bool {
+        guard hasUnsavedChanges else { return true }
+        let a = NSAlert()
+        a.messageText = "¿Guardar los cambios de «\(showName)»?"
+        a.informativeText = "Si no los guardas, se perderán."
+        a.addButton(withTitle: "Guardar")
+        a.addButton(withTitle: "No guardar")
+        a.addButton(withTitle: "Cancelar")
+        switch a.runModal() {
+        case .alertFirstButtonReturn: return saveShow()
+        case .alertSecondButtonReturn:
+            removeAutosave()
+            return true
+        default: return false
+        }
+    }
+
+    var showName: String {
+        fileURL?.deletingPathExtension().deletingPathExtension().lastPathComponent ?? "Sin título"
+    }
+
+    /// For the app delegate: may the app quit?
+    func shouldTerminate() -> Bool {
+        confirmDiscardChanges()
+    }
+
+    // MARK: - Recent files
+
+    static let recentsKey = "recentShows"
+    static let maxRecents = 10
+
+    /// Most recent first. Stored as paths in UserDefaults (the app isn't sandboxed, so plain paths reopen fine).
+    private(set) var recentFiles: [URL] = (UserDefaults.standard.stringArray(forKey: ShowController.recentsKey) ?? [])
+        .map { URL(fileURLWithPath: $0) }
+
+    private func noteRecent(_ url: URL) {
+        var list = recentFiles.filter { $0.standardizedFileURL != url.standardizedFileURL }
+        list.insert(url, at: 0)
+        recentFiles = Array(list.prefix(Self.maxRecents))
+        storeRecents()
+    }
+
+    private func forgetRecent(_ url: URL) {
+        recentFiles.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+        storeRecents()
+    }
+
+    func clearRecents() {
+        recentFiles = []
+        storeRecents()
+    }
+
+    private func storeRecents() {
+        UserDefaults.standard.set(recentFiles.map(\.path), forKey: Self.recentsKey)
+    }
+
+    // MARK: - Launch, autosave and recovery
+
+    static let reopenKey = "reopenLastShow"
+    static let autosaveSourceKey = "autosaveSource"
+    static let autosaveInterval: TimeInterval = 60
+
+    var reopenLastShow: Bool {
+        get { UserDefaults.standard.object(forKey: Self.reopenKey) as? Bool ?? true }
+        set { UserDefaults.standard.set(newValue, forKey: Self.reopenKey) }
+    }
+
+    private static var autosaveURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("Foton", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("Autoguardado.foton.json")
+    }
+
+    /// Called once when the first window appears: recover an autosave, reopen the last show, or load the demo.
+    func launch() {
+        guard !launched else { return }
+        launched = true
+        if recoverAutosave() { return }
+        if reopenLastShow, let last = recentFiles.first, FileManager.default.fileExists(atPath: last.path), load(last) {
+            return
+        }
+        loadDemo()
+    }
+
+    /// Writes unsaved changes to Application Support so a crash or force quit doesn't lose them.
+    private func autosave() {
+        guard hasUnsavedChanges else { return }
+        do {
+            try JSONEncoder().encode(storage).write(to: Self.autosaveURL, options: .atomic)
+            UserDefaults.standard.set(fileURL?.path ?? "", forKey: Self.autosaveSourceKey)
+        } catch {
+            // Best effort; the next tick tries again.
+        }
+    }
+
+    private func removeAutosave() {
+        try? FileManager.default.removeItem(at: Self.autosaveURL)
+        UserDefaults.standard.removeObject(forKey: Self.autosaveSourceKey)
+    }
+
+    /// An autosave left behind means the last session ended with unsaved changes.
+    private func recoverAutosave() -> Bool {
+        let url = Self.autosaveURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return false }
+        let source = UserDefaults.standard.string(forKey: Self.autosaveSourceKey).flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
+        let name = source?.deletingPathExtension().deletingPathExtension().lastPathComponent ?? "Sin título"
+        let a = NSAlert()
+        a.messageText = "Hay cambios sin guardar de la sesión anterior"
+        a.informativeText = "Foton se cerró con cambios sin guardar en «\(name)». ¿Quieres recuperarlos?"
+        a.addButton(withTitle: "Recuperar")
+        a.addButton(withTitle: "Descartar")
+        guard a.runModal() == .alertFirstButtonReturn,
+              let recovered = try? JSONDecoder().decode(Show.self, from: Data(contentsOf: url)) else {
+            removeAutosave()
+            return false
+        }
+        replaceShow(recovered, url: source)
+        hasUnsavedChanges = true // still needs saving
+        autosave()
+        return true
     }
 
     private func alert(_ title: String, _ message: String) {

@@ -56,6 +56,20 @@ struct PatchSidebar: View {
         .safeAreaInset(edge: .bottom) {
             HStack {
                 Button { showAdd = true } label: { Label("Añadir", systemImage: "plus") }
+                Button { controller.step(-1) } label: { Image(systemName: "chevron.left") }
+                    .help("Anterior (⌘[)")
+                Button { controller.step(1) } label: { Image(systemName: "chevron.right") }
+                    .help("Siguiente (⌘])")
+                Menu {
+                    Button("Volver al conjunto (⌘\\)") { controller.selectStepSet() }
+                    Button("Impares de la selección") { controller.selectAlternate(odd: true) }
+                    Button("Pares de la selección") { controller.selectAlternate(odd: false) }
+                    Button("Invertir selección") { controller.invertSelection() }
+                    Button("Mismo tipo") { controller.selectSameType() }
+                } label: { Image(systemName: "line.3.horizontal.decrease.circle") }
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Herramientas de selección")
                 Button { controller.importLibrary() } label: { Label("Librería", systemImage: "square.and.arrow.down") }
                     .help("Importar perfiles de Open Fixture Library")
                 Spacer()
