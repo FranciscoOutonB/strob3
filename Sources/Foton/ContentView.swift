@@ -61,6 +61,7 @@ struct ContentView: View {
                 .frame(width: 220)
             }
             ToolbarItemGroup {
+                PatchToolbarButton()
                 OutputStatus(showSettings: $showOutput)
                 Picker("Panel", selection: $bottom) {
                     Label("Faders", systemImage: "slider.vertical.3").tag(BottomPanel.faders)
@@ -85,12 +86,15 @@ struct OutputStatus: View {
 
     var body: some View {
         let output = controller.show.output
+        let active = output.enabled || output.usbEnabled
+        let parts = [output.enabled ? output.proto.rawValue + (output.interface.map { " · \($0)" } ?? "") : nil,
+                     output.usbEnabled ? "USB U\(output.usbUniverse)" : nil].compactMap { $0 }
         Button { showSettings = true } label: {
             HStack(spacing: 6) {
                 Circle()
-                    .fill(!output.enabled ? Color.secondary : (controller.outputError == nil ? .green : .red))
+                    .fill(!active ? Color.secondary : (controller.outputError == nil ? .green : .red))
                     .frame(width: 8, height: 8)
-                Text(output.enabled ? output.proto.rawValue : "Salida apagada")
+                Text(active ? parts.joined(separator: " + ") : "Salida apagada")
             }
         }
         .help(controller.outputError ?? "Configurar salida DMX")
@@ -100,33 +104,88 @@ struct OutputStatus: View {
 struct OutputSettingsView: View {
     @Environment(ShowController.self) private var controller
     @Environment(\.dismiss) private var dismiss
+    @State private var interfaces = NetworkInterface.list()
+    @State private var devices = EnttecProOutput.availableDevices()
 
     var body: some View {
         @Bindable var controller = controller
+        let output = controller.show.output
         Form {
-            Toggle("Enviar DMX", isOn: $controller.show.output.enabled)
-            Picker("Protocolo", selection: $controller.show.output.proto) {
-                ForEach(DMXProtocol.allCases, id: \.self) { Text($0.rawValue) }
+            Section("Red (Art-Net / sACN)") {
+                Toggle("Enviar por red", isOn: $controller.show.output.enabled)
+                Picker("Interfaz", selection: $controller.show.output.interface) {
+                    Text("Automática (la elige el sistema)").tag(String?.none)
+                    ForEach(interfaces) { iface in
+                        Text("\(iface.name) · \(iface.address)").tag(Optional(iface.name))
+                    }
+                    if let name = output.interface, !interfaces.contains(where: { $0.name == name }) {
+                        Text("\(name) (no conectada)").tag(Optional(name))
+                    }
+                }
+                if let iface = interfaces.first(where: { $0.name == output.interface }) {
+                    Text("IP \(iface.address) · máscara \(iface.netmask)").font(.caption).foregroundStyle(.secondary)
+                }
+                Picker("Protocolo", selection: $controller.show.output.proto) {
+                    ForEach(DMXProtocol.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                HStack {
+                    TextField("Destino IP", text: $controller.show.output.host)
+                    if let broadcast = interfaces.first(where: { $0.name == output.interface })?.broadcast {
+                        Button("Broadcast de la interfaz") { controller.show.output.host = broadcast }
+                            .help("Usar \(broadcast)")
+                    }
+                }
+                switch output.proto {
+                case .artNet:
+                    Text("Broadcast de la red (p. ej. 2.255.255.255) o la IP del nodo.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Stepper("Universo Art-Net del universo 1: \(output.artNetOffset)",
+                            value: $controller.show.output.artNetOffset, in: 0...32767)
+                case .sACN:
+                    Text("255.255.255.255 o vacío = multicast (239.255.x.y) por la interfaz elegida, o la IP del receptor.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Stepper("Prioridad: \(output.sacnPriority)", value: $controller.show.output.sacnPriority, in: 0...200)
+                }
             }
-            TextField("Destino IP", text: $controller.show.output.host)
-            switch controller.show.output.proto {
-            case .artNet:
-                Text("255.255.255.255 o 2.255.255.255 para broadcast, o la IP del nodo.")
+            Section("Interfaz DMX USB") {
+                Toggle("Enviar por USB", isOn: $controller.show.output.usbEnabled)
+                HStack {
+                    Picker("Dispositivo", selection: $controller.show.output.usbDevice) {
+                        Text("Ninguno").tag(String?.none)
+                        ForEach(devices, id: \.self) { Text(($0 as NSString).lastPathComponent).tag(Optional($0)) }
+                        if let d = output.usbDevice, !devices.contains(d) {
+                            Text("\((d as NSString).lastPathComponent) (desconectado)").tag(Optional(d))
+                        }
+                    }
+                    Button { devices = EnttecProOutput.availableDevices() } label: { Image(systemName: "arrow.clockwise") }
+                        .help("Buscar de nuevo")
+                }
+                Stepper("Universo que sale por USB: \(output.usbUniverse)", value: $controller.show.output.usbUniverse, in: 1...32768)
+                Text("Compatible con Enttec DMX USB Pro y widgets tipo «Pro». Aparecen como /dev/cu.usbserial-…")
                     .font(.caption).foregroundStyle(.secondary)
-                Stepper("Universo Art-Net del universo 1: \(controller.show.output.artNetOffset)",
-                        value: $controller.show.output.artNetOffset, in: 0...32767)
-            case .sACN:
-                Text("Deja 255.255.255.255 o vacío para multicast (239.255.x.y), o pon la IP del receptor.")
-                    .font(.caption).foregroundStyle(.secondary)
-                Stepper("Prioridad: \(controller.show.output.sacnPriority)", value: $controller.show.output.sacnPriority, in: 0...200)
             }
             if let error = controller.outputError {
-                Text("Error de red: \(error)").foregroundStyle(.red)
+                Text(error).foregroundStyle(.red)
             }
         }
         .formStyle(.grouped)
-        .frame(width: 440)
-        .toolbar { Button("Listo") { dismiss() } }
+        .frame(width: 480)
+        .toolbar {
+            Button("Actualizar interfaces") {
+                interfaces = NetworkInterface.list()
+                devices = EnttecProOutput.availableDevices()
+            }
+            Button("Listo") { dismiss() }
+        }
         .padding(.bottom)
+    }
+}
+
+struct PatchToolbarButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button { openWindow(id: "patch") } label: { Label("Patch", systemImage: "square.grid.4x3.fill") }
+            .help("Ventana de patch: mueve las luminarias sobre la matriz de cada universo (⇧⌘P)")
     }
 }

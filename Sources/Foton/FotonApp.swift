@@ -18,6 +18,19 @@ struct FotonApp: App {
                 .frame(minWidth: 1200, minHeight: 720)
         }
         .defaultSize(width: 1560, height: 940)
+
+        Window("Patch", id: "patch") {
+            PatchWindow()
+                .environment(controller)
+                .frame(minWidth: 900, minHeight: 560)
+        }
+        .defaultSize(width: 1400, height: 760)
+
+        Window("Color", id: "color") {
+            ColorWindow()
+                .environment(controller)
+        }
+        .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Nuevo show") { controller.newShow() }.keyboardShortcut("n")
@@ -38,6 +51,8 @@ struct FotonApp: App {
                 Button("Off lista seleccionada") { controller.off() }
             }
             CommandMenu("Luminarias") {
+                OpenPatchButton()
+                OpenColorButton()
                 Button("Importar librería…") { controller.importLibrary() }.keyboardShortcut("i")
                 Divider()
                 Button("Duplicar") { controller.duplicateSelected() }.keyboardShortcut("d")
@@ -53,5 +68,15 @@ struct FotonApp: App {
                     .keyboardShortcut("b")
             }
         }
+    }
+}
+
+/// Menu command that opens the patch window.
+struct OpenPatchButton: View {
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Button("Ventana de patch") { openWindow(id: "patch") }
+            .keyboardShortcut("p", modifiers: [.command, .shift])
     }
 }

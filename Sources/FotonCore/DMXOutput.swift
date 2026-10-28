@@ -17,8 +17,74 @@ public struct OutputSettings: Codable, Hashable, Sendable {
     /// Art-Net universes are 0-based on the wire; app universe 1 maps to Art-Net universe `1 + artNetOffset - 1`.
     public var artNetOffset = 0
     public var sacnPriority = 100
+    /// BSD name of the network interface to send from (e.g. "en0"); nil lets the system route.
+    public var interface: String?
+
+    /// USB DMX interface (Enttec DMX USB Pro or compatible), one universe.
+    public var usbEnabled = false
+    /// Serial device path, e.g. /dev/cu.usbserial-EN123456.
+    public var usbDevice: String?
+    public var usbUniverse = 1
 
     public init() {}
+
+    private enum CodingKeys: String, CodingKey {
+        case enabled, proto, host, artNetOffset, sacnPriority, interface, usbEnabled, usbDevice, usbUniverse
+    }
+
+    /// Fields added later are optional so older shows keep opening.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        let d = OutputSettings()
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? d.enabled
+        proto = try c.decodeIfPresent(DMXProtocol.self, forKey: .proto) ?? d.proto
+        host = try c.decodeIfPresent(String.self, forKey: .host) ?? d.host
+        artNetOffset = try c.decodeIfPresent(Int.self, forKey: .artNetOffset) ?? d.artNetOffset
+        sacnPriority = try c.decodeIfPresent(Int.self, forKey: .sacnPriority) ?? d.sacnPriority
+        interface = try c.decodeIfPresent(String.self, forKey: .interface)
+        usbEnabled = try c.decodeIfPresent(Bool.self, forKey: .usbEnabled) ?? d.usbEnabled
+        usbDevice = try c.decodeIfPresent(String.self, forKey: .usbDevice)
+        usbUniverse = try c.decodeIfPresent(Int.self, forKey: .usbUniverse) ?? d.usbUniverse
+    }
+}
+
+/// An IPv4 network interface of this Mac.
+public struct NetworkInterface: Hashable, Identifiable, Sendable {
+    public var name: String
+    public var address: String
+    public var netmask: String
+    public var broadcast: String?
+    public var id: String { name }
+
+    /// IPv4 interfaces that are up, loopback excluded.
+    public static func list() -> [NetworkInterface] {
+        var result: [NetworkInterface] = []
+        var head: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&head) == 0, let first = head else { return [] }
+        defer { freeifaddrs(head) }
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let ifa = cursor {
+            defer { cursor = ifa.pointee.ifa_next }
+            let flags = Int32(ifa.pointee.ifa_flags)
+            guard let addr = ifa.pointee.ifa_addr, addr.pointee.sa_family == UInt8(AF_INET),
+                  flags & IFF_UP != 0, flags & IFF_LOOPBACK == 0 else { continue }
+            let name = String(cString: ifa.pointee.ifa_name)
+            let ip = string(addr)
+            let mask = ifa.pointee.ifa_netmask.map(string) ?? ""
+            let broadcast = flags & IFF_BROADCAST != 0 ? ifa.pointee.ifa_dstaddr.map(string) : nil
+            result.append(NetworkInterface(name: name, address: ip, netmask: mask, broadcast: broadcast))
+        }
+        return result.sorted { $0.name < $1.name }
+    }
+
+    private static func string(_ sa: UnsafeMutablePointer<sockaddr>) -> String {
+        sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+            var addr = sin.pointee.sin_addr
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            inet_ntop(AF_INET, &addr, &buffer, socklen_t(INET_ADDRSTRLEN))
+            return String(cString: buffer)
+        }
+    }
 }
 
 public enum DMXPacket {
@@ -76,6 +142,7 @@ public enum DMXPacket {
 /// Minimal UDP sender with broadcast enabled (Network.framework doesn't do broadcast well).
 public final class UDPSender: @unchecked Sendable {
     private let fd: Int32
+    public private(set) var boundInterface: String?
 
     public init?() {
         fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
@@ -87,6 +154,22 @@ public final class UDPSender: @unchecked Sendable {
     }
 
     deinit { close(fd) }
+
+    /// Forces packets (unicast, broadcast and multicast) out of `name`; nil restores system routing.
+    @discardableResult
+    public func bind(to name: String?) -> Bool {
+        guard name != boundInterface else { return true }
+        var index: UInt32 = name.map { if_nametoindex($0) } ?? 0
+        guard name == nil || index != 0 else { return false }
+        setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size))
+        var mcast = in_addr(s_addr: INADDR_ANY)
+        if let name, let iface = NetworkInterface.list().first(where: { $0.name == name }) {
+            inet_pton(AF_INET, iface.address, &mcast)
+        }
+        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mcast, socklen_t(MemoryLayout<in_addr>.size))
+        boundInterface = name
+        return true
+    }
 
     @discardableResult
     public func send(_ bytes: [UInt8], host: String, port: UInt16) -> Bool {
@@ -106,9 +189,66 @@ public final class UDPSender: @unchecked Sendable {
     }
 }
 
-/// Sends rendered frames using the configured protocol. Call `send` from a single serial queue.
+/// Enttec DMX USB Pro (and compatible "Pro" widgets) over its USB serial port.
+public final class EnttecProOutput: @unchecked Sendable {
+    public let path: String
+    private var fd: Int32 = -1
+
+    public init(path: String) {
+        self.path = path
+    }
+
+    deinit { close() }
+
+    /// Serial ports that look like USB DMX interfaces.
+    public static func availableDevices() -> [String] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: "/dev")) ?? []
+        return names.filter { $0.hasPrefix("cu.usbserial") || $0.hasPrefix("cu.usbmodem") }
+            .sorted().map { "/dev/" + $0 }
+    }
+
+    /// "Output Only Send DMX Packet" (label 6): 0x7E, label, length LSB/MSB, start code + 512 slots, 0xE7.
+    public static func packet(_ data: [UInt8]) -> [UInt8] {
+        let slots = Array(data.prefix(512)) + [UInt8](repeating: 0, count: max(0, 512 - data.count))
+        let length = slots.count + 1
+        return [0x7E, 6, UInt8(length & 0xFF), UInt8(length >> 8), 0x00] + slots + [0xE7]
+    }
+
+    private func open() -> Bool {
+        if fd >= 0 { return true }
+        fd = Darwin.open(path, O_RDWR | O_NOCTTY | O_NONBLOCK)
+        guard fd >= 0 else { return false }
+        var t = termios()
+        tcgetattr(fd, &t)
+        cfmakeraw(&t)
+        cfsetspeed(&t, speed_t(B57600)) // the widget ignores the rate; it only needs a raw port
+        t.c_cflag |= tcflag_t(CLOCAL | CREAD)
+        tcsetattr(fd, TCSANOW, &t)
+        return true
+    }
+
+    public func close() {
+        if fd >= 0 { Darwin.close(fd) }
+        fd = -1
+    }
+
+    @discardableResult
+    public func send(_ data: [UInt8]) -> Bool {
+        guard open() else { return false }
+        let bytes = Self.packet(data)
+        let written = bytes.withUnsafeBytes { Darwin.write(fd, $0.baseAddress, $0.count) }
+        if written != bytes.count {
+            close() // unplugged or busy: reopen on the next frame
+            return false
+        }
+        return true
+    }
+}
+
+/// Sends rendered frames over the network and/or a USB interface. Call `send` from a single serial queue.
 public final class DMXOutput: @unchecked Sendable {
     private let udp = UDPSender()
+    private var usb: EnttecProOutput?
     private var sequence: UInt8 = 0
     private let cid: [UInt8] = withUnsafeBytes(of: UUID().uuid) { Array($0) }
     public private(set) var lastError: String?
@@ -116,7 +256,18 @@ public final class DMXOutput: @unchecked Sendable {
     public init() {}
 
     public func send(frames: [Int: [UInt8]], settings: OutputSettings) {
+        var errors: [String] = []
+        sendNetwork(frames, settings, &errors)
+        sendUSB(frames, settings, &errors)
+        lastError = errors.isEmpty ? nil : errors.joined(separator: " · ")
+    }
+
+    private func sendNetwork(_ frames: [Int: [UInt8]], _ settings: OutputSettings, _ errors: inout [String]) {
         guard settings.enabled, let udp else { return }
+        if !udp.bind(to: settings.interface) {
+            errors.append("La interfaz \(settings.interface ?? "") no existe")
+            return
+        }
         sequence = sequence &+ 1
         if settings.proto == .sACN, sequence == 0 { sequence = 1 } // 0 is valid but some receivers dislike it
         var ok = true
@@ -133,6 +284,20 @@ public final class DMXOutput: @unchecked Sendable {
                 ok = udp.send(packet, host: host, port: 5568) && ok
             }
         }
-        lastError = ok ? nil : String(cString: strerror(errno))
+        if !ok { errors.append("Red: \(String(cString: strerror(errno)))") }
+    }
+
+    private func sendUSB(_ frames: [Int: [UInt8]], _ settings: OutputSettings, _ errors: inout [String]) {
+        guard settings.usbEnabled, let path = settings.usbDevice else {
+            usb?.close()
+            usb = nil
+            return
+        }
+        if usb?.path != path {
+            usb?.close()
+            usb = EnttecProOutput(path: path)
+        }
+        let data = frames[settings.usbUniverse] ?? [UInt8](repeating: 0, count: 512)
+        if usb?.send(data) != true { errors.append("USB: no se pudo abrir \((path as NSString).lastPathComponent)") }
     }
 }

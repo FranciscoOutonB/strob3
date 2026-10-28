@@ -262,6 +262,7 @@ private struct FaderBank: View {
 
 private struct InfoColumn: View {
     @Environment(ShowController.self) private var controller
+    @Environment(\.openWindow) private var openWindow
     let first: Fixture
     let count: Int
 
@@ -273,7 +274,16 @@ private struct InfoColumn: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
             if first.mode.has(.red) || first.mode.has(.cyan) {
-                ColorPicker("Color", selection: colorBinding, supportsOpacity: false)
+                HStack {
+                    Text("Color")
+                    Button { openWindow(id: "color") } label: {
+                        RoundedRectangle(cornerRadius: 4).fill(colorBinding.wrappedValue)
+                            .frame(width: 44, height: 20)
+                            .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Abrir la ventana de color (⇧⌘C)")
+                }
             }
             HStack(spacing: 4) {
                 Button("Full") { controller.program { p, _ in p.values[.intensity] = 1 } }

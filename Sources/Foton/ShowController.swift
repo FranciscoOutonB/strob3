@@ -228,6 +228,41 @@ final class ShowController {
         selection = []
     }
 
+    /// Moves fixtures to new universe/address pairs in one edit. Addresses are clamped so the footprint fits.
+    func repatch(_ moves: [UUID: (universe: Int, address: Int)]) {
+        for i in storage.fixtures.indices {
+            guard let move = moves[storage.fixtures[i].id] else { continue }
+            let footprint = storage.fixtures[i].footprint
+            storage.fixtures[i].universe = max(1, move.universe)
+            storage.fixtures[i].address = min(max(1, move.address), max(1, 513 - footprint))
+        }
+        structureRevision &+= 1
+    }
+
+    /// Places `ids` back to back in `universe`, starting at `address` (in the given order).
+    func patchSequentially(_ ids: [UUID], universe: Int, from address: Int) {
+        var next = address
+        var moves: [UUID: (universe: Int, address: Int)] = [:]
+        for id in ids {
+            guard let f = storage.fixtures.first(where: { $0.id == id }) else { continue }
+            moves[id] = (universe, next)
+            next += f.footprint
+        }
+        repatch(moves)
+    }
+
+    /// Packs the selection (in selection order) into the first free block of `universe`.
+    @discardableResult
+    func autoPatchSelection(universe: Int) -> Bool {
+        let ids = selectionOrder
+        let footprint = selectedFixtures.reduce(0) { $0 + $1.footprint }
+        var probe = storage
+        probe.fixtures.removeAll { selection.contains($0.id) }
+        guard let start = probe.nextFreeAddress(universe: universe, footprint: footprint) else { return false }
+        patchSequentially(ids, universe: universe, from: start)
+        return true
+    }
+
     func duplicateSelected() {
         var copies: [UUID] = []
         for f in selectedFixtures {
@@ -270,6 +305,44 @@ final class ShowController {
             f.state.tilt = live.state.tilt
         }
         return f
+    }
+
+    // MARK: - Color
+
+    /// Visible color of the first selected fixture with color mixing (white emitter folded back into RGB).
+    var selectionColor: RGB? {
+        guard let f = selectedFixtures.first(where: { $0.mode.has(.red) || $0.mode.has(.cyan) }),
+              let s = programmedFixture(f.id)?.state else { return nil }
+        if f.mode.has(.red) {
+            let w = f.mode.has(.white) ? s[.white] : 0
+            return RGB(s[.red] + w, s[.green] + w, s[.blue] + w)
+        }
+        return RGB(1 - s[.cyan], 1 - s[.magenta], 1 - s[.yellow])
+    }
+
+    /// Sets the selection's color in the programmer. With `useWhite`, RGBW fixtures put the common part on white.
+    func setSelectionColor(_ color: RGB, useWhite: Bool) {
+        program { p, f in
+            if f.mode.has(.red) {
+                if useWhite && f.mode.has(.white) {
+                    let (rgb, white) = color.withWhiteExtracted
+                    p.values[.red] = rgb.r
+                    p.values[.green] = rgb.g
+                    p.values[.blue] = rgb.b
+                    p.values[.white] = white
+                } else {
+                    p.values[.red] = color.r
+                    p.values[.green] = color.g
+                    p.values[.blue] = color.b
+                    if f.mode.has(.white) { p.values[.white] = 0 }
+                }
+            }
+            if f.mode.has(.cyan) { // subtractive mixing
+                p.values[.cyan] = 1 - color.r
+                p.values[.magenta] = 1 - color.g
+                p.values[.yellow] = 1 - color.b
+            }
+        }
     }
 
     // MARK: - Spatial

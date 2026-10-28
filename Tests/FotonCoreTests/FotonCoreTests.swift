@@ -603,3 +603,56 @@ import simd
         #expect(throws: CommandError.self) { try CommandParser.parse("1 thru") }
     }
 }
+
+@Suite struct ColorMathTests {
+    @Test func hsbRoundTrip() {
+        for c in [RGB(1, 0.5, 0), RGB(0.2, 0.4, 0.9), RGB(1, 1, 1), RGB(0, 0, 0), RGB(0.3, 1, 0.3)] {
+            let (h, s, b) = c.hsb
+            let back = RGB(hue: h, saturation: s, brightness: b)
+            #expect(abs(back.r - c.r) < 1e-9 && abs(back.g - c.g) < 1e-9 && abs(back.b - c.b) < 1e-9)
+        }
+        #expect(RGB(1, 0, 0).hsb.h == 0)
+        #expect(abs(RGB(0, 0, 1).hsb.h - 2.0 / 3) < 1e-9)
+    }
+
+    @Test func whiteExtraction() {
+        let (rgb, white) = RGB(1, 0.8, 0.6).withWhiteExtracted
+        #expect(abs(white - 0.6) < 1e-9 && abs(rgb.r - 0.4) < 1e-9 && abs(rgb.g - 0.2) < 1e-9 && rgb.b == 0)
+    }
+
+    @Test func hex() {
+        #expect(RGB(1, 0.5, 0).hex == "#FF8000")
+        #expect(RGB(hex: "#00ff80") == RGB(0, 1, 128.0 / 255))
+        #expect(RGB(hex: "zz") == nil)
+    }
+}
+
+@Suite struct OutputInterfaceTests {
+    @Test func enttecProPacket() {
+        let p = EnttecProOutput.packet([255, 128])
+        #expect(p.count == 518)                       // 4 header + start code + 512 + end
+        #expect(Array(p[0..<5]) == [0x7E, 6, 0x01, 0x02, 0x00]) // length 513 = 0x0201
+        #expect(p[5] == 255 && p[6] == 128 && p[7] == 0)
+        #expect(p.last == 0xE7)
+    }
+
+    @Test func interfacesHaveIPv4() {
+        for iface in NetworkInterface.list() {
+            var addr = in_addr()
+            #expect(inet_pton(AF_INET, iface.address, &addr) == 1)
+            #expect(iface.name != "lo0")
+        }
+    }
+
+    @Test func oldOutputSettingsDecode() throws {
+        let json = #"{"enabled": true, "proto": "Art-Net", "host": "2.255.255.255", "artNetOffset": 0, "sacnPriority": 100}"#
+        let s = try JSONDecoder().decode(OutputSettings.self, from: Data(json.utf8))
+        #expect(s.enabled && s.host == "2.255.255.255" && s.interface == nil && !s.usbEnabled && s.usbUniverse == 1)
+    }
+
+    @Test func bindingToUnknownInterfaceFails() {
+        let udp = UDPSender()!
+        #expect(!udp.bind(to: "noexiste9"))
+        #expect(udp.bind(to: nil))
+    }
+}
