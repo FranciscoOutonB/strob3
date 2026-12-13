@@ -9,3 +9,8 @@ Vendor/AbletonLink/*
 
 # Xcode
 xcuserdata/
+
+# Local, per-developer files
+FotonRemote/Local.xcconfig
+.mcp.json
+.claude/

@@ -1,4 +1,8 @@
-# Foton
+# STROB3
+
+<img src="branding/strob3/strob3-wordmark-amber.svg" alt="STROB3" width="360">
+
+> Antes se llamaba Foton: el código (módulos `Foton`, `FotonCore`…) y los bundle ids conservan ese nombre.
 
 Control DMX para macOS en Swift/SwiftUI: patch de luminarias, librerías de perfiles y control espacial en 3D.
 
@@ -6,7 +10,7 @@ Control DMX para macOS en Swift/SwiftUI: patch de luminarias, librerías de perf
 
 ```bash
 swift run Foton          # desarrollo
-./scripts/bundle.sh      # crea build/Foton.app (necesario para el permiso de Red local de macOS)
+./scripts/bundle.sh      # crea build/STROB3.app (necesario para el permiso de Red local de macOS)
 swift test               # pruebas del núcleo
 ```
 
@@ -23,9 +27,13 @@ También puedes abrir `Package.swift` en Xcode.
 
 ## Pro DJ Link
 
-Foton sigue a las CDJs por Pro DJ Link (BPM, beats, frases, metadata y waveform). Para probar sin equipos, `./scripts/bundle.sh decks` crea **Foton Decks.app**, players virtuales que hablan el mismo protocolo.
+Foton sigue a las CDJs por Pro DJ Link (BPM, beats, frases, metadata y waveform). Para probar sin equipos, `./scripts/bundle.sh decks` crea **STROB3 Decks.app**, players virtuales que hablan el mismo protocolo.
 
-Compatible con Pro DJ Link. No afiliado ni respaldado por AlphaTheta/Pioneer DJ. Qué hacemos y qué no con el protocolo: [LEGAL.md](LEGAL.md). Licencia: [LICENSE](LICENSE).
+Compatible con Pro DJ Link. No afiliado ni respaldado por AlphaTheta/Pioneer DJ. Qué hacemos y qué no con el protocolo: [LEGAL.md](LEGAL.md).
+
+## Licencia
+
+STROB3 es software libre bajo la **GPLv3 o posterior** ([LICENSE](LICENSE), avisos de terceros en [NOTICE](NOTICE)). Para contribuir hay que firmar una vez el [CLA](CLA.md): ver [CONTRIBUTING.md](CONTRIBUTING.md). El nombre y el logo de STROB3 no entran en la licencia. Fallas de seguridad: [SECURITY.md](SECURITY.md).
 
 ## Estructura
 

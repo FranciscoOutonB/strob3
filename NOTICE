@@ -1,0 +1,39 @@
+STROB3 (antes Foton)
+Copyright (C) 2026 Francisco Outón
+
+STROB3 is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+License as published by the Free Software Foundation, version 3 of the License, or (at your option) any later
+version. It is distributed WITHOUT ANY WARRANTY; see LICENSE for the full text.
+
+STROB3 controls lighting and connects to third-party equipment at live events. Whoever runs it is responsible
+for testing it before every event and for having a backup.
+
+The author also publishes some builds under other terms (the iPad app on the App Store). This is possible
+because contributors sign the Contributor License Agreement in CLA.md. See LEGAL.md.
+
+The STROB3 name and logo (branding/) are trademarks of the author and are not licensed under the GPL: forks
+must use another name and logo.
+
+-------------------------------------------------------------------------------------------------------------
+Third-party components
+-------------------------------------------------------------------------------------------------------------
+
+Ableton Link (optional, not in this repository)
+  https://github.com/Ableton/link · Copyright (c) Ableton AG
+  GNU General Public License, version 2 or later. Builds that include it ship its LICENSE.md.
+  Link bundles asio-standalone, Boost Software License 1.0.
+
+Companion module (companion-module-foton/)
+  Copyright (C) 2026 Francisco Outón · MIT License (companion-module-foton/LICENSE).
+
+-------------------------------------------------------------------------------------------------------------
+Protocol references (no code copied)
+-------------------------------------------------------------------------------------------------------------
+
+The Pro DJ Link, dbserver and rekordbox file formats were implemented from public reverse-engineering
+documentation. These projects were read as protocol references only; none of their code is included:
+  Beat Link, dysentery, Crate Digger (Deep Symmetry, Eclipse Public License).
+
+Pioneer DJ, CDJ, DJM, rekordbox and PRO DJ LINK are trademarks of their respective owners, used only to
+describe compatibility. STROB3 is not affiliated with or endorsed by AlphaTheta Corporation or Pioneer DJ.
+Art-Net is a trademark of Artistic Licence Holdings Ltd. GDTF and MVR are standards of the GDTF group (DIN SPEC 15800).
