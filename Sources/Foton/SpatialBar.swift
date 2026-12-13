@@ -51,7 +51,7 @@ struct SpatialBar: View {
                                                          set: { v in controller.updateMarker(marker.id) { $0.spatial.effect = v } })) {
                     ForEach(TargetEffect.allCases, id: \.self) { Text($0.rawValue) }
                 }
-                .fixedSize()
+                .frame(width: 190)
                 if marker.spatial.effect != .none {
                     HStack(spacing: 6) {
                         Text("Radio").fixedSize()

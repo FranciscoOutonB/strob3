@@ -54,7 +54,7 @@ public enum MVR {
     public static func export(_ fixtures: [Fixture], layerName: String = "Foton") -> Data {
         var xml = """
         <?xml version="1.0" encoding="UTF-8" standalone="no" ?>
-        <GeneralSceneDescription verMajor="1" verMinor="6" provider="Foton" providerVersion="1">
+        <GeneralSceneDescription verMajor="1" verMinor="6" provider="STROB3" providerVersion="1">
           <UserData/>
           <Scene>
             <Layers>

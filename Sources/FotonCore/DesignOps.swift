@@ -140,7 +140,7 @@ public enum DesignOps {
             profiles = try JSONDecoder().decode([FixtureProfile].self, from: data)
         } else {
             let list = paths(r)
-            guard !list.isEmpty else { throw Failure("Falta \"path\" o \"paths\" (archivos .gdtf, OFL .json o perfiles de Foton)") }
+            guard !list.isEmpty else { throw Failure("Falta \"path\" o \"paths\" (archivos .gdtf, OFL .json o perfiles de STROB3)") }
             profiles = try loadProfiles(paths: list)
         }
         guard !profiles.isEmpty else { throw Failure("Los archivos no tienen perfiles") }

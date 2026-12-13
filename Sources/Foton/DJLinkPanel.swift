@@ -266,14 +266,15 @@ private struct TimeEnginePanel: View {
                     ForEach(TimecodeRate.allCases, id: \.self) { Text($0.rawValue + " fps").tag($0) }
                 }
                 .labelsHidden()
-                .fixedSize()
+                // Fixed width: `.fixedSize()` collapsed these menus to one character on macOS 26.
+                .frame(width: 110)
             }
             HStack {
                 Picker("Fuente", selection: Binding(get: { showlist.source }, set: { s in controller.show.showlist.source = s })) {
                     Text("Master").tag(TimeSource.master)
                     ForEach(1...6, id: \.self) { Text("Player \($0)").tag(TimeSource.player($0)) }
                 }
-                .fixedSize()
+                .frame(width: 160)
                 Toggle("Seguir BPM", isOn: Binding(get: { showlist.followMasterBPM }, set: { v in controller.show.showlist.followMasterBPM = v }))
                     .help("El tempo del show y los phasers en BPM siguen al player master, alineados al compás")
                 Toggle("Triggers", isOn: Binding(get: { showlist.triggersEnabled }, set: { v in controller.show.showlist.triggersEnabled = v }))
@@ -459,7 +460,7 @@ private struct CueAssignMenu: View {
         }
         .menuIndicator(.hidden)
         .fixedSize()
-        .help("Asignar una cue de Foton")
+        .help("Asignar una cue de STROB3")
     }
 }
 
@@ -478,7 +479,7 @@ private struct TriggerRow: View {
                 .frame(width: 62)
             TextField("Nombre", text: bind(\.name)).frame(width: 90)
             TextField("Comando", text: bind(\.command)).font(.caption.monospaced())
-                .help("Cualquier comando de Foton: go, goto cue 3, group 2 preset 4.1, go seq 2…")
+                .help("Cualquier comando de STROB3: go, goto cue 3, group 2 preset 4.1, go seq 2…")
             Button { controller.deleteTrigger(track: track.id, trigger: trigger.id) } label: { Image(systemName: "minus.circle") }
                 .buttonStyle(.borderless)
         }

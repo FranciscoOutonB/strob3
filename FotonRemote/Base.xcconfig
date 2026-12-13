@@ -8,3 +8,9 @@
 //   OTHER_LDFLAGS = $(inherited) -labl_link -lc++
 // Sin ese archivo, la app compila sin Link.
 #include? "../Vendor/AbletonLink-iOS/Link.xcconfig"
+
+// Signing. Without Local.xcconfig the app builds for the simulator ("Sign to Run Locally"). To run it on your
+// own iPad, copy Local.xcconfig.example to Local.xcconfig (ignored by git) and put your team and bundle id there.
+PRODUCT_BUNDLE_IDENTIFIER = com.fran.fotonremote
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"

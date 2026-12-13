@@ -25,7 +25,7 @@ struct FotonApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Foton") {
+        WindowGroup("STROB3") {
             ContentView()
                 .environment(controller)
                 .frame(minWidth: 1200, minHeight: 720)
@@ -38,7 +38,7 @@ struct FotonApp: App {
         .defaultSize(width: 1560, height: 940)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("Acerca de Foton") {
+                Button("Acerca de STROB3") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [
                         .credits: NSAttributedString(string: ProDJLinkNotice.full,
                                                      attributes: [.font: NSFont.systemFont(ofSize: 10)])

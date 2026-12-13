@@ -80,7 +80,7 @@ struct Stage3DView: View {
                     }
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("Calidad del 3D: \(quality.rawValue). Bájala si Foton se siente lento")
+                    .help("Calidad del 3D: \(quality.rawValue). Bájala si STROB3 se siente lento")
                     Divider().frame(height: 16)
                     ForEach(CameraPreset.allCases, id: \.self) { preset in
                         Button { request = CameraRequest(preset: preset) } label: { Image(systemName: preset.icon) }

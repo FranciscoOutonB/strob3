@@ -62,7 +62,7 @@ struct TopBar: View {
                 HStack(spacing: 8) {
                     Circle().fill(dotColor).frame(width: 12, height: 12)
                     VStack(alignment: .leading, spacing: 0) {
-                        Text(s.show.isEmpty ? "Foton" : s.show).font(.headline).lineLimit(1)
+                        Text(s.show.isEmpty ? "STROB3" : s.show).font(.headline).lineLimit(1)
                         Text(subtitle).font(.caption).foregroundStyle(link.mode == .show && host.outputError != nil ? Palette.off : Palette.dim).lineLimit(1)
                     }
                     Image(systemName: "gearshape.fill").foregroundStyle(Palette.dim)
@@ -158,9 +158,9 @@ struct ConnectionBanner: View {
 
     private var message: String {
         switch link.phase {
-        case .searching: link.useManual ? "Escribe la dirección de Foton" : "Buscando Foton en la red…"
+        case .searching: link.useManual ? "Escribe la dirección de STROB3" : "Buscando STROB3 en la red…"
         case .connecting: "Conectando con \(link.peer)…"
-        case .lost: "Se perdió Foton — reintentando…"
+        case .lost: "Se perdió STROB3 — reintentando…"
         case .connected: ""
         }
     }
@@ -230,7 +230,7 @@ struct ExecutorBank: View {
                 } else {
                 HStack(spacing: 8 * ui) {
                     if count == 0 {
-                        Text(link.phase != .connected ? "Sin datos de Foton"
+                        Text(link.phase != .connected ? "Sin datos de STROB3"
                              : fixtures ? "No hay luminarias con número" : "El show no tiene executors")
                             .foregroundStyle(Palette.dim)
                             .frame(maxWidth: .infinity, maxHeight: .infinity)

@@ -48,7 +48,7 @@ struct ShowSections: View {
         } header: {
             Text("Show")
         } footer: {
-            Text("Abre el .json o .foton que guarda Foton en la Mac (Archivos, iCloud Drive o AirDrop). Guardar lo escribe en el mismo archivo, sin perder nada, para que vuelva a abrir igual en la Mac.")
+            Text("Abre el .json o .foton que guarda STROB3 en la Mac (Archivos, iCloud Drive o AirDrop). Guardar lo escribe en el mismo archivo, sin perder nada, para que vuelva a abrir igual en la Mac.")
         }
 
         Section {
@@ -70,9 +70,9 @@ struct ShowSections: View {
             }
             .disabled(macAddress.trimmingCharacters(in: .whitespaces).isEmpty || receiving)
         } header: {
-            Text("Recibir de Foton (Mac)")
+            Text("Recibir de STROB3 (Mac)")
         } footer: {
-            Text("En Foton: Ajustes → Control remoto → control web encendido (puerto 8080 por defecto). La iPad descarga el show abierto en la Mac.")
+            Text("En STROB3: Ajustes → Control remoto → control web encendido (puerto 8080 por defecto). La iPad descarga el show abierto en la Mac.")
         }
         .onAppear {
             if macAddress.isEmpty, let mac = link.macHost { macAddress = mac }
@@ -98,7 +98,7 @@ struct ShowSections: View {
         } header: {
             Text("Salida DMX")
         } footer: {
-            Text("Art-Net o sACN, con el mismo render que Foton, a 40 cuadros por segundo desde su propio hilo. La interfaz del show es la de la Mac; aquí elige la de la iPad (Wi-Fi o adaptador Ethernet).")
+            Text("Art-Net o sACN, con el mismo render que STROB3, a 40 cuadros por segundo desde su propio hilo. La interfaz del show es la de la Mac; aquí elige la de la iPad (Wi-Fi o adaptador Ethernet).")
         }
 
         AudioSection()
@@ -142,7 +142,7 @@ struct AudioSection: View {
         } footer: {
             Text(host.audioSource == .osc
                  ? "En el plugin R3NE Bands, manda a la IP de esta iPad y a este puerto."
-                 : "Las bandas mueven las reglas de audio del show (dimmers de grupos, executors, phasers, master, blinder, strobe, GO), igual que en Foton.")
+                 : "Las bandas mueven las reglas de audio del show (dimmers de grupos, executors, phasers, master, blinder, strobe, GO), igual que en STROB3.")
         }
         .onAppear { refreshInputs() }
         .onChange(of: host.audioSource) { _, _ in refreshInputs() }
