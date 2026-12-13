@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "foton": {
+      "command": "/Users/fran/foton/build/foton-design",
+      "args": ["mcp"]
+    }
+  }
+}
