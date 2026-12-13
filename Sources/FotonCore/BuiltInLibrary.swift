@@ -2,7 +2,23 @@ import Foundation
 
 /// Generic profiles that ship with the app so you can patch without importing anything.
 public enum BuiltInLibrary {
-    public static let profiles: [FixtureProfile] = [dimmer, rgbPar, rgbwPar, movingSpot, movingWash]
+    public static let profiles: [FixtureProfile] = [dimmer, rgbPar, rgbwPar, movingSpot, movingWash, tiltBar12] + rigProfiles
+
+    /// Generic motorized pixel bar: master dimmer and shutter, then 12 cells with their own tilt and RGBW
+    /// (the layout of bars like the PXL Curve 12). Useful to design before having the real GDTF.
+    public static let tiltBar12: FixtureProfile = {
+        var channels = [ChannelDefinition(name: "Dimmer", kind: .intensity, defaultValue: 0),
+                        ChannelDefinition(name: "Shutter", kind: .shutter, defaultValue: 255)]
+        for n in 1...12 {
+            channels += [
+                ChannelDefinition(name: "Tilt \(n)", kind: .tilt, defaultValue: 128),
+                ChannelDefinition(name: "Red \(n)", kind: .red), ChannelDefinition(name: "Green \(n)", kind: .green),
+                ChannelDefinition(name: "Blue \(n)", kind: .blue), ChannelDefinition(name: "White \(n)", kind: .white),
+            ]
+        }
+        return FixtureProfile(manufacturer: "Genérico", name: "Barra motorizada 12 celdas", panRange: 0, tiltRange: 180,
+                              beamAngleMin: 5, beamAngleMax: 5, modes: [FixtureMode(name: "62ch", channels: channels)])
+    }()
 
     static let dimmer = FixtureProfile(
         manufacturer: "Genérico", name: "Dimmer", beamAngleMin: 30, beamAngleMax: 30,
@@ -50,6 +66,15 @@ public enum BuiltInLibrary {
                 ChannelDefinition(name: "Azul", kind: .blue),
                 ChannelDefinition(name: "Blanco", kind: .white),
                 ChannelDefinition(name: "Strobe", kind: .shutter),
+            ]),
+            FixtureMode(name: "7 ch", channels: [
+                ChannelDefinition(name: "Dimmer", kind: .intensity),
+                ChannelDefinition(name: "Rojo", kind: .red),
+                ChannelDefinition(name: "Verde", kind: .green),
+                ChannelDefinition(name: "Azul", kind: .blue),
+                ChannelDefinition(name: "Blanco", kind: .white),
+                ChannelDefinition(name: "Efecto", kind: .generic),
+                ChannelDefinition(name: "Shutter", kind: .shutter),
             ]),
         ])
 

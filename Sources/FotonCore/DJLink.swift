@@ -72,10 +72,41 @@ public enum DJLink {
         public var bpm: Double?         // track BPM, without pitch
         public var beat: Int?           // beat number from 1, nil if unknown
         public var beatInBar: Int
-        /// Bars to the next memory cue (nil: none within 64 bars).
-        public var barsToCue: Int?
+        /// Cue countdown: beats to the next memory cue (0 on it, nil: none within 64 bars).
+        public var beatsToCue: Int?
+
+        // Fields beyond the basics (nexus / CDJ-3000). Defaults are what a plain playing deck sends.
+
+        /// _Sync~n~_: set one above every other player's when this one gives up the tempo master role.
+        public var syncNumber = 0
+        /// _M~h~_: the device this master is handing the role to, nil when no handoff is under way.
+        public var masterHandoffTo: Int?
+        /// Synced but nudged: it follows the master's tempo, not its beats (flag bit 1).
+        public var isBpmOnlySynced = false
+        /// Pitch fader position (_Pitch~2~_), nil = same as `pitch`.
+        public var faderPitch: Double?
+        public var isReverse = false
+        /// Jog mode: vinyl (true) or CDJ.
+        public var isVinyl = true
+        /// Looping in slip mode, so the player tracks two positions.
+        public var isSlipping = false
+        /// A hand holds the jog: P1 still says playing, P2 says stopped.
+        public var isJogHeld = false
+        /// Master Tempo (key lock).
+        public var masterTempo = false
+        /// Key of the track at the current tempo, before key shift (CDJ-3000).
+        public var key: DJKey?
+        /// Key shift in cents (CDJ-3000, ±1200 in steps of 100).
+        public var keyShiftCents = 0
+        /// Active loop (CDJ-3000): both ends in ms, and its length in whole beats.
+        public var loopStartMs: Int?
+        public var loopEndMs: Int?
+        public var loopBeats = 0
 
         public var hasTrack: Bool { trackType != 0 && rekordboxID != 0 }
+        /// Bars to the next memory cue, as the player shows them (00.1 = one beat to go → 1 bar).
+        public var barsToCue: Int? { beatsToCue.map { ($0 + 3) / 4 } }
+        public var isLooping: Bool { loopEndMs != nil }
         public var effectiveBPM: Double? { bpm.map { $0 * (1 + pitch / 100) } }
     }
 
@@ -107,7 +138,7 @@ public enum DJLink {
             let bpmRaw = u(b, 0x92, 2)
             let beatRaw = u(b, 0xA0, 4)
             let countdown = u(b, 0xA4, 2)
-            return .status(Status(
+            var s = Status(
                 device: Int(b[0x21]), name: name(b, 0x0B),
                 trackSourcePlayer: Int(b[0x28]), trackSlot: Int(b[0x29]), trackType: Int(b[0x2A]),
                 rekordboxID: u(b, 0x2C, 4), playState: Int(b[0x7B]),
@@ -116,19 +147,40 @@ public enum DJLink {
                 bpm: bpmRaw == 0xFFFF ? nil : Double(bpmRaw) / 100,
                 beat: beatRaw == 0xFFFF_FFFF ? nil : beatRaw,
                 beatInBar: Int(b[0xA6]),
-                barsToCue: countdown == 0x01FF ? nil : countdown))
+                beatsToCue: countdown == 0x01FF ? nil : countdown)
+            s.syncNumber = u(b, 0x84, 4)
+            s.masterHandoffTo = b[0x9F] == 0xFF || b[0x9F] == 0 ? nil : Int(b[0x9F])
+            s.isBpmOnlySynced = flags & 0x02 != 0
+            s.faderPitch = pitchPercent(u(b, 0x98, 4))
+            let p3 = b[0x9D]
+            s.isReverse = p3 == 0x01 && s.isPlaying
+            s.isVinyl = p3 != 0x0D
+            s.isSlipping = p3 == 0x0B
+            s.isJogHeld = s.isPlaying && b[0x8B] & 0x04 != 0
+            if b.count >= 0x16C {
+                s.masterTempo = b[0x158] == 1
+                s.key = DJKey(bytes: Array(b[0x15C..<0x15F]))
+                s.keyShiftCents = u(b, 0x164, 8) // 64-bit two's complement fills Int exactly
+            }
+            if b.count >= 0x1CA, u(b, 0x1BE, 4) != 0 {
+                s.loopStartMs = u(b, 0x1B6, 4) * 65_536 / 1000
+                s.loopEndMs = u(b, 0x1BE, 4) * 65_536 / 1000
+                s.loopBeats = u(b, 0x1C8, 2)
+            }
+            return .status(s)
         default:
             return nil
         }
     }
 
     /// Our own keep-alive so players send us their status (layout of Beat Link's virtual CDJ).
-    public static func keepAlive(name: String, device: Int, mac: [UInt8], ip: [UInt8]) -> [UInt8] {
+    /// - Parameter deviceType: 1 for players, 2 for mixers.
+    public static func keepAlive(name: String, device: Int, mac: [UInt8], ip: [UInt8], deviceType: UInt8 = 1) -> [UInt8] {
         var p: [UInt8] = magic + [0x06, 0x00]
         var n = Array(name.utf8.prefix(20))
         n += [UInt8](repeating: 0, count: 20 - n.count)
         p += n                                            // 0x0C–0x1F
-        p += [0x01, 0x02, 0x00, 0x36, UInt8(device), 0x01] // 0x20–0x25
+        p += [0x01, 0x02, 0x00, 0x36, UInt8(device), deviceType] // 0x20–0x25
         p += (mac + [0, 0, 0, 0, 0, 0]).prefix(6)          // 0x26–0x2B
         p += (ip + [0, 0, 0, 0]).prefix(4)                 // 0x2C–0x2F
         p += [0x02, 0x00, 0x00, 0x00, 0x01, 0x64]          // 0x30–0x35
@@ -188,6 +240,9 @@ public struct TrackMetadata: Codable, Hashable, Sendable {
     public var colorWaveform: [UInt16] = []
     /// Phrase analysis: intro, build, drop, break…
     public var structure: SongStructure?
+    /// Artwork id the dbserver reports for the track (0/nil = none), and the image (JPEG/PNG).
+    public var artworkID: Int?
+    public var artwork: Data?
 
     public init() {}
 
@@ -318,4 +373,25 @@ public struct DJLinkState: Sendable {
     public mutating func reset() { players = [:] }
 
     public var master: DJPlayer? { players.values.first { $0.isMaster } }
+}
+
+/// Shown wherever Foton talks about Pro DJ Link: compatibility only, no affiliation.
+public enum ProDJLinkNotice {
+    public static let short = "Compatible con Pro DJ Link. No afiliado ni respaldado por AlphaTheta/Pioneer DJ."
+    public static let full = """
+    Foton es compatible con equipos que usan Pro DJ Link. No está afiliado, patrocinado ni respaldado \
+    por AlphaTheta Corporation ni Pioneer DJ. Pioneer DJ, CDJ, DJM, rekordbox y PRO DJ LINK son marcas \
+    de sus respectivos dueños y se mencionan solo para indicar compatibilidad.
+    """
+}
+
+public extension DJLink {
+    /// Player number to ask a dbserver with. CDJ-2000s only answer numbers 1–4: a free one if there is,
+    /// otherwise (only when `posing` is on) another real player, not the one being asked. 5–6 last
+    /// (only CDJ-3000s accept them).
+    static func requesterNumber(target: Int, players: Set<Int>, posing: Bool = false) -> Int? {
+        if let free = [4, 3, 2, 1].first(where: { !players.contains($0) }) { return free }
+        if posing, let other = [1, 2, 3, 4].first(where: { $0 != target && players.contains($0) }) { return other }
+        return [5, 6].first { !players.contains($0) }
+    }
 }

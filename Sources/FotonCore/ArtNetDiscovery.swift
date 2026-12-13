@@ -10,6 +10,11 @@ public struct ArtNetNode: Hashable, Identifiable, Sendable {
     public var longName: String
     /// Output port-addresses (15-bit Art-Net universes, 0-based).
     public var universes: [Int]
+    /// Interface the reply came in on.
+    public var interface: String?
+    /// IP written inside the reply when it differs from where it came from (some software, e.g. Depence,
+    /// reports another address). `ip` is always the sender's real address.
+    public var reportedIP: String?
     public var id: String { ip }
 
     public init(ip: String, shortName: String, longName: String, universes: [Int]) {
@@ -85,8 +90,20 @@ public enum ArtNetPoll {
         var buffer = [UInt8](repeating: 0, count: 1024)
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
-            let n = recv(fd, &buffer, buffer.count, 0)
-            guard n > 0, let node = parseReply(Array(buffer[0..<n])) else { continue }
+            var from = sockaddr_in()
+            var length = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let n = withUnsafeMutablePointer(to: &from) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                recvfrom(fd, &buffer, buffer.count, 0, $0, &length)
+            } }
+            guard n > 0, var node = parseReply(Array(buffer[0..<n])) else { continue }
+            // Reach the node where the reply came from, not where it says it is.
+            var text = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            inet_ntop(AF_INET, &from.sin_addr, &text, socklen_t(INET_ADDRSTRLEN))
+            let source = String(cString: text)
+            if !source.isEmpty, source != node.ip {
+                node.reportedIP = node.ip
+                node.ip = source
+            }
             if var existing = nodes[node.ip] {
                 existing.universes = Array(Set(existing.universes + node.universes)).sorted()
                 nodes[node.ip] = existing
@@ -94,6 +111,32 @@ public enum ArtNetPoll {
                 nodes[node.ip] = node
             }
         }
-        return nodes.values.sorted { $0.ip < $1.ip }
+        return nodes.values.sorted { $0.ip < $1.ip }.map { node in
+            var n = node
+            n.interface = interface
+            return n
+        }
+    }
+
+    /// Polls every IPv4 interface at once (each through its own broadcast address) and merges the replies.
+    public static func discoverEverywhere(timeout: Double = 2) -> [ArtNetNode] {
+        let interfaces = NetworkInterface.list()
+        let lock = NSLock()
+        var all: [String: ArtNetNode] = [:]
+        DispatchQueue.concurrentPerform(iterations: interfaces.count) { i in
+            let iface = interfaces[i]
+            let found = discover(interface: iface.name, broadcast: iface.broadcast ?? "255.255.255.255", timeout: timeout)
+            lock.lock()
+            for node in found {
+                if var existing = all[node.ip] {
+                    existing.universes = Array(Set(existing.universes + node.universes)).sorted()
+                    all[node.ip] = existing
+                } else {
+                    all[node.ip] = node
+                }
+            }
+            lock.unlock()
+        }
+        return all.values.sorted { $0.ip < $1.ip }
     }
 }

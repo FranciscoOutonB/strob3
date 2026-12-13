@@ -57,6 +57,18 @@ public struct OutputSettings: Codable, Hashable, Sendable {
 }
 
 /// Sends one universe to a specific IP (an Art-Net node or sACN receiver).
+/// A named output setup to switch between rigs ("Nodo ArtNet-512", "Depence en este Mac"…).
+public struct OutputPreset: Codable, Hashable, Identifiable, Sendable {
+    public var id = UUID()
+    public var name: String
+    public var settings: OutputSettings
+
+    public init(name: String, settings: OutputSettings) {
+        self.name = name
+        self.settings = settings
+    }
+}
+
 public struct UniverseRoute: Codable, Hashable, Identifiable, Sendable {
     public var universe: Int
     public var host: String
@@ -75,6 +87,10 @@ public struct NetworkInterface: Hashable, Identifiable, Sendable {
     public var netmask: String
     public var broadcast: String?
     public var id: String { name }
+
+    /// macOS gave it an automatic address (169.254.x.x) because nothing assigned one: devices with a fixed IP
+    /// in another range (Art-Net nodes on 2.x or 10.x) can't be reached until it's configured by hand.
+    public var isLinkLocal: Bool { address.hasPrefix("169.254.") }
 
     /// IPv4 interfaces that are up, loopback excluded.
     public static func list() -> [NetworkInterface] {
@@ -189,11 +205,25 @@ public final class UDPSender: @unchecked Sendable {
     private let fd: Int32
     public private(set) var boundInterface: String?
 
-    public init?() {
+    /// - Parameter sourcePort: local port to send from. Art-Net nodes expect 6454 (some drop anything else);
+    ///   shared with other Art-Net software through SO_REUSEPORT. Falls back to any port if it can't be bound.
+    public init?(sourcePort: UInt16? = nil) {
         fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
         guard fd >= 0 else { return nil }
         var yes: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
+        if let sourcePort {
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd, SOL_SOCKET, SO_REUSEPORT, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var local = sockaddr_in()
+            local.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            local.sin_family = sa_family_t(AF_INET)
+            local.sin_port = sourcePort.bigEndian
+            local.sin_addr = in_addr(s_addr: INADDR_ANY)
+            _ = withUnsafePointer(to: &local) { $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            } }
+        }
         var ttl: UInt8 = 8
         setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
     }
@@ -292,6 +322,7 @@ public final class EnttecProOutput: @unchecked Sendable {
 
 /// Sends rendered frames over the network and/or a USB interface. Call `send` from a single serial queue.
 public final class DMXOutput: @unchecked Sendable {
+    /// Sends from an ephemeral port: binding 6454 here would swallow the nodes' unicast replies to ArtPoll.
     private let udp = UDPSender()
     private var usb: EnttecProOutput?
     private var sequence: UInt8 = 0

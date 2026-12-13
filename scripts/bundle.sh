@@ -2,17 +2,21 @@
 # Builds Foton.app (release) so macOS can grant it Local Network access for Art-Net/sACN.
 # `./scripts/bundle.sh dev` builds "Foton Dev.app" instead: its own bundle id, so it keeps separate
 # settings, recent shows and autosave, and can run next to your real Foton for testing.
-# `./scripts/bundle.sh cdj` builds "Virtual CDJ.app": virtual CDJ-3000s that send Pro DJ Link.
+# `./scripts/bundle.sh decks` builds "Foton Decks.app": virtual players that send Pro DJ Link, for testing
+# without hardware (`cdj` still works as an alias).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 swift build -c release
+# foton-design: MCP server / CLI to design layouts from Claude Code (see .mcp.json).
+# Copy then rename: overwriting the binary in place (while the MCP server runs it) leaves macOS killing it.
+mkdir -p build && cp .build/release/foton-design build/foton-design.tmp && mv -f build/foton-design.tmp build/foton-design
 EXEC="Foton"
 USAGE="Foton envía DMX por Art-Net y sACN a los nodos de tu red."
 if [[ "${1:-}" == "dev" ]]; then
   NAME="Foton Dev"; ID="com.fran.foton.dev"
-elif [[ "${1:-}" == "cdj" ]]; then
-  NAME="Virtual CDJ"; ID="com.fran.foton.virtualcdj"; EXEC="VirtualCDJ"
-  USAGE="Virtual CDJ envía Pro DJ Link (estado, beats y metadata) a los equipos de tu red."
+elif [[ "${1:-}" == "decks" || "${1:-}" == "cdj" ]]; then
+  NAME="Foton Decks"; ID="com.fran.foton.decks"; EXEC="FotonDecks"
+  USAGE="Foton Decks envía Pro DJ Link (estado, beats y metadata) a los equipos de tu red."
 else
   NAME="Foton"; ID="com.fran.foton"
 fi
@@ -40,10 +44,15 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   $ICON_KEYS
   <key>CFBundleShortVersionString</key><string>0.1</string>
+  <key>NSHumanReadableCopyright</key><string>© 2026 Francisco Outón. Compatible con Pro DJ Link; no afiliado ni respaldado por AlphaTheta/Pioneer DJ.</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocalNetworkUsageDescription</key><string>$USAGE</string>
+  <key>NSMicrophoneUsageDescription</key><string>Analiza la música de una entrada de audio para que las luces reaccionen a ella.</string>
 </dict></plist>
 PLIST
 codesign --force --sign - "$APP"
 echo "Listo: $APP"
+if [[ "$EXEC" == "Foton" && -f Vendor/AbletonLink/libabl_link.a && -z "${FOTON_NO_LINK:-}" ]]; then
+  echo "Aviso: incluye Ableton Link (GPL). Solo para uso local; para distribuir: FOTON_NO_LINK=1 ./scripts/bundle.sh (ver LEGAL.md)."
+fi

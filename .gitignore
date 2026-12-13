@@ -3,3 +3,9 @@ build/
 .swiftpm/
 .DS_Store
 node_modules/
+# Ableton Link SDK (GPLv2+): local builds only until Ableton's proprietary license is in place. See LEGAL.md.
+Vendor/AbletonLink/*
+!Vendor/AbletonLink/module.modulemap
+
+# Xcode
+xcuserdata/

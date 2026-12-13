@@ -50,6 +50,24 @@ public struct RGB: Hashable, Sendable {
         return (RGB(r - w, g - w, b - w), w)
     }
 
+    /// From a GDTF CIE color "x,y,Y" (Y 0…100), normalized so the strongest channel is 1: a wheel slot's hue
+    /// and saturation, not how much light it passes (a deep blue filter would otherwise come out black).
+    public init?(cie: String) {
+        let v = cie.split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+        guard v.count >= 2, v[1] > 0 else { return nil }
+        let x = v[0], y = v[1], big = 1.0
+        let X = x * big / y, Z = (1 - x - y) * big / y
+        let lin = [3.2406 * X - 1.5372 * big - 0.4986 * Z,
+                   -0.9689 * X + 1.8758 * big + 0.0415 * Z,
+                   0.0557 * X - 0.2040 * big + 1.0570 * Z].map { max($0, 0) }
+        guard let top = lin.max(), top > 0 else { return nil }
+        let rgb = lin.map { c -> Double in
+            let n = c / top
+            return n <= 0.0031308 ? 12.92 * n : 1.055 * pow(n, 1 / 2.4) - 0.055
+        }
+        self.init(rgb[0], rgb[1], rgb[2])
+    }
+
     /// Hex like "#FF8800".
     public var hex: String {
         String(format: "#%02X%02X%02X", Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
@@ -93,4 +111,19 @@ public struct ColorSwatch: Hashable, Sendable {
         ColorSwatch(name: "Verde menta", color: RGB(0.5, 1, 0.65)),
         ColorSwatch(name: "Lima", color: RGB(0.7, 1, 0)),
     ]
+
+    /// A color for a wheel slot named after one ("Red", "Deep blue", "CTO", "Rojo"…), when the profile has none.
+    public static func guess(_ label: String) -> RGB? {
+        let l = label.lowercased()
+        let table: [([String], RGB)] = [
+            (["blanco", "white", "open", "abierto"], RGB(1, 1, 1)),
+            (["rojo", "red"], RGB(1, 0, 0)), (["naranja", "orange"], RGB(1, 0.5, 0)),
+            (["ámbar", "amber", "cto"], RGB(1, 0.7, 0.3)), (["amarillo", "yellow"], RGB(1, 0.9, 0)),
+            (["lima", "lime"], RGB(0.7, 1, 0.2)), (["verde", "green"], RGB(0, 0.8, 0.2)),
+            (["cian", "cyan", "turquesa", "turquoise"], RGB(0, 1, 1)), (["azul", "blue", "ctb"], RGB(0.1, 0.3, 1)),
+            (["magenta"], RGB(1, 0, 0.8)), (["rosa", "pink"], RGB(1, 0.45, 0.7)),
+            (["morado", "violeta", "purple", "lavanda", "lavender", "uv"], RGB(0.6, 0.2, 1)),
+        ]
+        return table.first { words, _ in words.contains(where: l.contains) }?.1
+    }
 }

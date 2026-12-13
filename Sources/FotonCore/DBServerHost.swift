@@ -162,6 +162,12 @@ public final class DBServerHost: @unchecked Sendable {
             return [DBMessage(transaction: tx, type: 0x4001, arguments: [.number4(0), .number4(0)])]
                 + DBEncode.metadataItems(t, id: menuID, transaction: tx)
                 + [DBMessage(transaction: tx, type: 0x4201, arguments: [])]
+        case 0x2003: // artwork by id
+            lock.lock()
+            let art = library.values.first { ($0.artworkID ?? -1) == id(1) && $0.artwork != nil }?.artwork
+            lock.unlock()
+            guard let art else { return missing }
+            return blob(0x4002, [UInt8](art))
         case 0x2204:
             guard let t = track(id(1)) else { return missing }
             return blob(0x4602, DBEncode.beatGrid(t.beatGrid), extra: [.number4(0)])

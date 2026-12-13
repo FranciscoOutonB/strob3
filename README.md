@@ -21,9 +21,18 @@ También puedes abrir `Package.swift` en Xcode.
 - **Vistas**: planta interactiva (arrastra el objetivo o mueve luminarias), visualizador 3D con haces (⌥clic en el piso mueve el objetivo) y monitor DMX.
 - Shows guardados como JSON (⌘S / ⌘O).
 
+## Pro DJ Link
+
+Foton sigue a las CDJs por Pro DJ Link (BPM, beats, frases, metadata y waveform). Para probar sin equipos, `./scripts/bundle.sh decks` crea **Foton Decks.app**, players virtuales que hablan el mismo protocolo.
+
+Compatible con Pro DJ Link. No afiliado ni respaldado por AlphaTheta/Pioneer DJ. Qué hacemos y qué no con el protocolo: [LEGAL.md](LEGAL.md). Licencia: [LICENSE](LICENSE).
+
 ## Estructura
 
 - `Sources/FotonCore`: modelo, render DMX, protocolos, importador OFL y geometría (sin UI, con tests).
 - `Sources/Foton`: app SwiftUI + SceneKit.
+- `Sources/FotonDecks`: players virtuales de Pro DJ Link para pruebas.
+- `Sources/FotonDesign`: `foton-design`, CLI y servidor MCP para diseñar el rig.
+- `FotonRemote/`: app de iPad (proyecto de Xcode) para controlar Foton por OSC. Ver [FotonRemote/README.md](FotonRemote/README.md).
 
 Ejes del mundo: X a la derecha, Y hacia arriba, Z hacia el público. Una rotación de 0 significa que la luminaria está colgada con el haz hacia abajo en tilt 0; para una en el piso usa roll Z = 180°.

@@ -21,8 +21,8 @@ extension DJLink {
         Int(((percent / 100 + 1) * Double(0x100000)).rounded())
     }
 
-    /// The datagram for a packet, laid out as a CDJ-3000 sends it.
-    public static func encode(_ packet: Packet, name: String = "CDJ-3000") -> [UInt8] {
+    /// The datagram for a packet, laid out as a CDJ-3000 sends it (only the name differs).
+    public static func encode(_ packet: Packet, name: String = "Foton Deck") -> [UInt8] {
         switch packet {
         case .announcement(let a):
             let ip = a.ip.split(separator: ".").compactMap { UInt8($0) }
@@ -67,20 +67,83 @@ extension DJLink {
             b[0x2A] = UInt8(s.trackType)
             put(s.rekordboxID, 4, into: &b, at: 0x2C)
             b[0x7B] = UInt8(s.playState)
-            b[0x89] = 0x84 | (s.isPlaying ? 0x40 : 0) | (s.isMaster ? 0x20 : 0) | (s.isSynced ? 0x10 : 0) | (s.isOnAir ? 0x08 : 0)
-            b[0x8B] = s.isPlaying ? 0xFA : 0xFE
+            put(s.syncNumber, 4, into: &b, at: 0x84)
+            b[0x89] = 0x84 | (s.isPlaying ? 0x40 : 0) | (s.isMaster ? 0x20 : 0) | (s.isSynced ? 0x10 : 0)
+                | (s.isOnAir ? 0x08 : 0) | (s.isSynced && s.isBpmOnlySynced ? 0x02 : 0)
+            // P2: moving / stopped (a hand on the jog stops it even while P1 says playing).
+            b[0x8B] = s.isPlaying && !s.isJogHeld ? 0xFA : 0xFE
+            // Pitch1/3: the pitch in effect. Pitch2/4: the fader, frozen at −100 % while paused or held.
             let pitch = pitchRaw(s.pitch)
-            for offset in [0x8C, 0x98, 0xC0, 0xC4] { put(pitch, 4, into: &b, at: offset) }
-            put(0x8000, 2, into: &b, at: 0x90)
+            let fader = s.isPlaying && !s.isJogHeld ? pitchRaw(s.faderPitch ?? s.pitch) : 0
+            put(pitch, 4, into: &b, at: 0x8C)
+            put(fader, 4, into: &b, at: 0x98)
+            put(pitch, 4, into: &b, at: 0xC0)
+            put(fader, 4, into: &b, at: 0xC4)
+            // Mv: 8000 a rekordbox track (tempo usable by others), 0000 a track without analysis, 7fff no track.
+            put(!s.hasTrack ? 0x7FFF : (s.bpm == nil ? 0 : 0x8000), 2, into: &b, at: 0x90)
             put(s.bpm.map { Int(($0 * 100).rounded()) } ?? 0xFFFF, 2, into: &b, at: 0x92)
-            b[0x9D] = s.isPlaying ? 0x09 : 0x01
-            b[0x9E] = s.isMaster ? 0x01 : 0x00
-            b[0x9F] = 0xFF
+            // P3: 0 no track, 1 paused or reverse, 9 forward (vinyl), 0d forward (CDJ), 0b looping in slip.
+            b[0x9D] = !s.hasTrack ? 0 : !s.isPlaying || s.isReverse ? 0x01 : s.isSlipping ? 0x0B : s.isVinyl ? 0x09 : 0x0D
+            // Mm: 1 master with a usable tempo, 2 master of a track without beat grid.
+            b[0x9E] = !s.isMaster ? 0 : (s.bpm != nil && s.beat != nil ? 1 : 2)
+            b[0x9F] = s.masterHandoffTo.map { UInt8($0) } ?? 0xFF
             put(s.beat ?? 0xFFFF_FFFF, 4, into: &b, at: 0xA0)
-            put(s.barsToCue ?? 0x01FF, 2, into: &b, at: 0xA4)
+            put(s.beatsToCue ?? 0x01FF, 2, into: &b, at: 0xA4)
             b[0xA6] = UInt8(s.beatInBar)
+            b[0xCC] = 0x1F // CDJ-3000
+            // CDJ-3000 block: master tempo, key, key shift, active loop.
+            b[0x158] = s.masterTempo ? 1 : 0
+            if let key = s.key { b.replaceSubrange(0x15C..<0x15F, with: key.bytes) }
+            put(s.keyShiftCents, 8, into: &b, at: 0x164)
+            if let start = s.loopStartMs, let end = s.loopEndMs {
+                // ms × 1000 / 65536: the inverse of how Beat Link reads it.
+                put(Int((Double(start) * 1000 / 65_536).rounded()), 4, into: &b, at: 0x1B6)
+                put(max(1, Int((Double(end) * 1000 / 65_536).rounded())), 4, into: &b, at: 0x1BE)
+                put(s.loopBeats, 2, into: &b, at: 0x1C8)
+            }
             return b
         }
+    }
+}
+
+// MARK: - Mixer
+
+extension DJLink {
+    /// Device number a DJM uses on the network.
+    public static let mixerDevice = 33
+
+    /// DJM status (port 50002, type 0x29): tempo of the master channel and beat in the bar.
+    public static func mixerStatus(name: String = "DJM-V10", bpm: Double?, beatInBar: Int, isMaster: Bool = false) -> [UInt8] {
+        var b = header(type: 0x29, name: name, length: 0x38)
+        b[0x1F] = 0x01
+        b[0x21] = UInt8(mixerDevice)
+        put(0x38 - 0x24, 2, into: &b, at: 0x22)
+        b[0x24] = UInt8(mixerDevice)
+        b[0x27] = 0xD0 | (isMaster ? 0x20 : 0)
+        put(0x100000, 4, into: &b, at: 0x28)
+        put(0x8000, 2, into: &b, at: 0x2C)
+        put(bpm.map { Int(($0 * 100).rounded()) } ?? 0xFFFF, 2, into: &b, at: 0x2E)
+        put(0x100000, 4, into: &b, at: 0x30)
+        b[0x35] = 0x09
+        b[0x36] = 0xFF
+        b[0x37] = UInt8(beatInBar)
+        return b
+    }
+
+    /// "Channels on air" (port 50001, type 0x03): which mixer channels are audible.
+    public static func channelsOnAir(name: String = "DJM-V10", _ onAir: [Bool]) -> [UInt8] {
+        var b = header(type: 0x03, name: name, length: 0x2D)
+        b[0x1F] = 0x01
+        b[0x21] = UInt8(mixerDevice)
+        put(0x09, 2, into: &b, at: 0x22)
+        for i in 0..<4 { b[0x24 + i] = onAir[safe: i] == true ? 1 : 0 }
+        return b
+    }
+
+    /// Channels on air from a "channels on air" packet, or nil if it isn't one.
+    public static func parseChannelsOnAir(_ b: [UInt8]) -> [Bool]? {
+        guard isLink(b), b.count >= 0x28, b[0x0A] == 0x03 else { return nil }
+        return (0..<4).map { b[0x24 + $0] != 0 }
     }
 }
 
@@ -97,18 +160,19 @@ public enum DBEncode {
     }
 
     /// Menu item (0x4101) for a metadata field.
-    public static func menuItem(transaction: UInt32, type: Int, label: String, value: Int = 0) -> DBMessage {
+    public static func menuItem(transaction: UInt32, type: Int, label: String, value: Int = 0, artworkID: Int = 0) -> DBMessage {
         DBMessage(transaction: transaction, type: 0x4101, arguments: [
             .number4(0), .number4(UInt32(truncatingIfNeeded: value)), .number4(UInt32(label.utf16.count * 2 + 2)),
             .string(label), .number4(2), .string(""), .number4(UInt32(type)), .number4(0),
-            .number4(0), .number4(0), .number4(0), .number4(0),
+            .number4(UInt32(artworkID)), .number4(0), .number4(0), .number4(0),
         ])
     }
 
     /// The metadata menu of a track, in the order rekordbox sends it.
     public static func metadataItems(_ t: TrackMetadata, id: Int, transaction: UInt32) -> [DBMessage] {
         [
-            menuItem(transaction: transaction, type: 0x0004, label: t.title, value: id),
+            menuItem(transaction: transaction, type: 0x0004, label: t.title, value: id,
+                     artworkID: t.artwork == nil ? 0 : (t.artworkID ?? id)),
             menuItem(transaction: transaction, type: 0x0007, label: t.artist),
             menuItem(transaction: transaction, type: 0x0002, label: t.album),
             menuItem(transaction: transaction, type: 0x000B, label: "", value: t.durationSeconds),

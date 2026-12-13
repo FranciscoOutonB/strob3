@@ -74,6 +74,12 @@ final class WebRemote {
             return Self.http(200, "text/html; charset=utf-8", Data(Self.page.utf8))
         case "/api/state":
             return Self.http(200, "application/json", stateJSON())
+        case "/api/show":
+            // The whole show file, for Foton on the iPad ("Recibir de la Mac").
+            guard let controller, let data = try? ShowFile.encode(controller.show) else {
+                return Self.http(404, "text/plain", Data("Sin show".utf8))
+            }
+            return Self.http(200, "application/json", data, filename: controller.showName)
         case "/api/osc":
             // /api/osc?a=/foton/go&v=1  ·  string argument: &s=…
             guard let address = query["a"], address.hasPrefix("/foton/") else {
@@ -103,9 +109,12 @@ final class WebRemote {
         return (try? JSONSerialization.data(withJSONObject: json)) ?? Data("{}".utf8)
     }
 
-    private static func http(_ status: Int, _ type: String, _ body: Data) -> Data {
+    private static func http(_ status: Int, _ type: String, _ body: Data, filename: String? = nil) -> Data {
         let reason = [200: "OK", 400: "Bad Request", 404: "Not Found"][status] ?? "OK"
-        var out = Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
+        // The show's name (percent-encoded) so the iPad can title what it received.
+        let name = filename.flatMap { $0.addingPercentEncoding(withAllowedCharacters: .alphanumerics) }
+            .map { "X-Foton-Show: \($0)\r\n" } ?? ""
+        var out = Data("HTTP/1.1 \(status) \(reason)\r\nContent-Type: \(type)\r\nContent-Length: \(body.count)\r\n\(name)Cache-Control: no-store\r\nConnection: close\r\n\r\n".utf8)
         out.append(body)
         return out
     }

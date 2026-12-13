@@ -78,7 +78,7 @@ public enum GDTFImporter {
         guard parser.parse() else { throw LibraryImportError.notGDTF }
         let name = reader.fixtureName.isEmpty ? "Sin nombre" : reader.fixtureName
         let modes = reader.modes.compactMap { mode -> FixtureMode? in
-            let channels = mode.channels(defaults: reader.defaults)
+            let channels = mode.channels(defaults: reader.defaults, references: reader.references, wheels: reader.wheels)
             return channels.isEmpty ? nil : FixtureMode(name: mode.name, channels: channels)
         }
         guard !modes.isEmpty else { throw LibraryImportError.noModes(name) }
@@ -119,9 +119,44 @@ public enum GDTFImporter {
         return .generic
     }
 
+    /// A slot of a GDTF wheel: its name and color ("#RRGGBB", from the CIE color).
+    struct Slot {
+        var name: String
+        var color: String?
+    }
+
     struct Function {
         var name: String
         var from: Int
+        /// The function's ChannelSets (named sub-ranges, e.g. "Closed" 0 / "Open" 32 inside "Open/Closed"),
+        /// with the wheel slot they show (1-based), if any.
+        var sets: [(name: String, from: Int, slot: Int?)] = []
+        /// Wheel the function drives (color wheel, gobo wheel…).
+        var wheel: String?
+        /// Color of the step (color wheel slots only).
+        var color: String?
+
+        /// Steps for the picker. A shutter function made only of named sets is split into them: Robe's
+        /// "Open/Closed" (0–63) is really Closed 0–31 + Open 32–63, and its button sent 0 (closed).
+        /// Color and gobo wheels are split into their slots the same way (Open, Red, Blue… / Gobo 1, 2…),
+        /// color slots with the wheel's color; a split position ("red/yellow") has no single color.
+        func steps(for kind: ChannelKind, wheels: [String: [Slot]] = [:]) -> [Function] {
+            let named = sets.count >= 2 && sets.allSatisfy { !$0.name.trimmingCharacters(in: .whitespaces).isEmpty }
+            if kind == .shutter, named {
+                return sets.map { Function(name: $0.name, from: $0.from) }
+            }
+            if kind == .colorWheel || kind == .gobo, sets.count >= 2 {
+                let slots = wheel.flatMap { wheels[$0] } ?? []
+                return sets.map { set in
+                    let slot = set.slot.flatMap { (1...max(slots.count, 1)).contains($0) && !slots.isEmpty ? slots[$0 - 1] : nil }
+                    let label = set.name.trimmingCharacters(in: .whitespaces).isEmpty ? (slot?.name ?? name) : set.name
+                    var step = Function(name: label, from: set.from)
+                    if kind == .colorWheel, !label.contains("/") { step.color = slot?.color }
+                    return step
+                }
+            }
+            return [self]
+        }
     }
 
     struct Channel {
@@ -130,29 +165,87 @@ public enum GDTFImporter {
         var defaultValue = 0
         var functions: [Function] = []
         var highlight: Int?
+        /// Geometry the channel drives; for a referenced geometry (pixels of a bar) it repeats per reference.
+        var geometry = ""
+    }
+
+    /// A use of a template geometry (a pixel, a head) with its DMX offset.
+    struct Reference {
+        var name: String
+        var offset: Int
     }
 
     struct Mode {
         var name: String
         var channels: [Channel] = []
 
-        func channels(defaults: [String: Int]) -> [ChannelDefinition] {
+        /// Geometry name → cell number for the biggest family of numbered geometries with the same base name.
+        static func numberedCells(_ geometries: [String]) -> [String: Int] {
+            var families: [String: [String: Int]] = [:]
+            for g in Set(geometries) where !g.isEmpty {
+                let digits = g.reversed().prefix { $0.isNumber }
+                guard !digits.isEmpty, let n = Int(String(digits.reversed())) else { continue }
+                let base = String(g.dropLast(digits.count)).trimmingCharacters(in: CharacterSet(charactersIn: " _-."))
+                families[base.lowercased(), default: [:]][g] = n
+            }
+            guard let family = families.values.max(by: { $0.count < $1.count }), family.count >= 2 else { return [:] }
+            // Renumber 1…n in their numeric order (some fixtures start at 0).
+            let ordered = family.sorted { $0.value < $1.value }.map(\.key)
+            return Dictionary(uniqueKeysWithValues: ordered.enumerated().map { ($1, $0 + 1) })
+        }
+
+        func channels(defaults: [String: Int], references: [String: [Reference]] = [:],
+                      wheels: [String: [Slot]] = [:]) -> [ChannelDefinition] {
             var slots: [(offset: Int, def: ChannelDefinition)] = []
+            // Channels of a referenced geometry exist once per reference (cell), shifted by its DMX offset.
+            var expanded: [(channel: Channel, cell: Int?)] = []
             for c in channels where !c.offsets.isEmpty {
+                if let refs = references[c.geometry], !refs.isEmpty {
+                    for (i, ref) in refs.enumerated() {
+                        var copy = c
+                        copy.offsets = c.offsets.map { $0 + ref.offset - 1 }
+                        expanded.append((copy, i + 1))
+                    }
+                } else {
+                    expanded.append((c, nil))
+                }
+            }
+            // Pixels defined as their own numbered geometries ("Head_1"…"Head_12", "Pixel 3"…): the largest
+            // family of numbered geometries are the cells, in number order; everything else is the whole fixture.
+            let cellOfGeometry = Self.numberedCells(expanded.map(\.channel.geometry))
+            if !cellOfGeometry.isEmpty {
+                expanded = expanded.map { item in
+                    item.cell != nil ? item : (item.channel, cellOfGeometry[item.channel.geometry] ?? 0)
+                }
+            }
+            for (c, cell) in expanded {
                 let kind = GDTFImporter.kind(for: c.attribute)
                 // Ranges come from the channel functions; values are in the coarse byte's scale.
                 let bytes = c.offsets.count
                 let scale = Int(pow(256.0, Double(bytes - 1)))
-                let starts = c.functions.map { $0.from / scale }
-                let ranges = c.functions.count > 1 ? c.functions.enumerated().map { i, f in
-                    ChannelRange(start: starts[i], end: i + 1 < starts.count ? max(starts[i], starts[i + 1] - 1) : 255, label: f.name)
+                // Only the first wheel function with slots (the fixed index) is split: rotating / shaking
+                // variants repeat the same slots and would double every button.
+                var splitWheel = false
+                let functions = c.functions.flatMap { f -> [Function] in
+                    if kind == .colorWheel || kind == .gobo {
+                        if splitWheel || f.sets.count < 2 { return [f] }
+                        splitWheel = true
+                    }
+                    return f.steps(for: kind, wheels: wheels)
+                }
+                let starts = functions.map { $0.from / scale }
+                let ranges = functions.count > 1 ? functions.enumerated().map { i, f in
+                    ChannelRange(start: starts[i], end: i + 1 < starts.count ? max(starts[i], starts[i + 1] - 1) : 255,
+                                 label: f.name, color: f.color)
                 } : []
-                let name = c.attribute.isEmpty ? "Canal \(c.offsets[0])" : c.attribute
+                let base = c.attribute.isEmpty ? "Canal \(c.offsets[0])" : c.attribute
+                let name = cell.flatMap { $0 > 0 ? "\(base) \($0)" : nil } ?? base
                 for (level, offset) in c.offsets.enumerated() {
-                    let def = ChannelDefinition(name: level == 0 ? name : "\(name) fine\(level > 1 ? " \(level)" : "")",
+                    var def = ChannelDefinition(name: level == 0 ? name : "\(name) fine\(level > 1 ? " \(level)" : "")",
                                                 kind: kind, fineLevel: level,
                                                 defaultValue: level == 0 ? c.defaultValue / scale : 0,
                                                 ranges: level == 0 ? ranges : [])
+                    def.cell = cell
                     slots.append((offset, def))
                 }
             }
@@ -172,6 +265,12 @@ public enum GDTFImporter {
         var tiltRange = 0.0
         var beamMin: Double?
         var beamMax: Double?
+        /// Template geometry name → its references, in order.
+        var references: [String: [Reference]] = [:]
+        /// Wheel name → its slots, in order (ChannelSets point at them by 1-based index).
+        var wheels: [String: [Slot]] = [:]
+        private var wheel: String?
+        private var reference: (name: String, geometry: String, offset: Int?)?
         private var channel: Channel?
         private var inLogical = false
 
@@ -195,11 +294,24 @@ public enum GDTFImporter {
                     beamMin = min(beamMin ?? angle, angle)
                     beamMax = max(beamMax ?? angle, angle)
                 }
+            case "Wheel":
+                wheel = a["Name"] ?? ""
+                if let w = wheel { wheels[w] = [] }
+            case "Slot":
+                if let w = wheel {
+                    wheels[w, default: []].append(Slot(name: a["Name"] ?? "", color: a["Color"].flatMap(RGB.init(cie:))?.hex))
+                }
             case "DMXMode":
                 modes.append(Mode(name: a["Name"] ?? "Modo \(modes.count + 1)"))
+            case "GeometryReference":
+                reference = (a["Name"] ?? "", a["Geometry"] ?? "", nil)
+            case "Break":
+                // The first break's offset places the referenced channels.
+                if reference != nil, reference?.offset == nil, let o = a["DMXOffset"].flatMap(Int.init) { reference?.offset = o }
             case "DMXChannel":
                 var c = Channel()
                 c.offsets = (a["Offset"] ?? "").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                c.geometry = a["Geometry"] ?? ""
                 c.highlight = a["Highlight"].map { Self.dmxValue($0, bytes: max(c.offsets.count, 1)) }
                 // GDTF 1.0 keeps the default on the channel; later versions on the first function.
                 c.defaultValue = Self.dmxValue(a["Default"], bytes: max(c.offsets.count, 1))
@@ -212,13 +324,20 @@ public enum GDTFImporter {
                 let bytes = max(c.offsets.count, 1)
                 let from = Self.dmxValue(a["DMXFrom"], bytes: bytes)
                 if c.functions.isEmpty, let d = a["Default"] { c.defaultValue = Self.dmxValue(d, bytes: bytes) }
-                c.functions.append(Function(name: a["Name"] ?? a["Attribute"] ?? "", from: from))
+                var function = Function(name: a["Name"] ?? a["Attribute"] ?? "", from: from)
+                function.wheel = a["Wheel"]
+                c.functions.append(function)
                 // Physical range of pan/tilt, in degrees.
                 let attribute = (a["Attribute"] ?? c.attribute).lowercased()
                 if let lo = a["PhysicalFrom"].flatMap(Double.init), let hi = a["PhysicalTo"].flatMap(Double.init) {
                     if attribute == "pan" { panRange = max(panRange, abs(hi - lo)) }
                     if attribute == "tilt" { tiltRange = max(tiltRange, abs(hi - lo)) }
                 }
+                channel = c
+            case "ChannelSet":
+                guard var c = channel, !c.functions.isEmpty else { return }
+                let from = Self.dmxValue(a["DMXFrom"], bytes: max(c.offsets.count, 1))
+                c.functions[c.functions.count - 1].sets.append((a["Name"] ?? "", from, a["WheelSlotIndex"].flatMap(Int.init)))
                 channel = c
             default:
                 break
@@ -230,8 +349,15 @@ public enum GDTFImporter {
             case "DMXChannel":
                 if let c = channel, !modes.isEmpty { modes[modes.count - 1].channels.append(c) }
                 channel = nil
+            case "GeometryReference":
+                if let r = reference {
+                    references[r.geometry, default: []].append(Reference(name: r.name, offset: r.offset ?? 1))
+                }
+                reference = nil
             case "LogicalChannel":
                 inLogical = false
+            case "Wheel":
+                wheel = nil
             default:
                 break
             }

@@ -55,8 +55,26 @@ struct SyncSettingsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Ableton Link") {
-                Text("Aún no está integrado: requiere el SDK de Link (C++, con licencia GPL o comercial). Mientras tanto, sincroniza Ableton por MIDI clock en cualquiera de los dos sentidos.")
-                    .font(.caption).foregroundStyle(.secondary)
+                if AbletonLinkService.isAvailable {
+                    @Bindable var link = controller.abletonLink
+                    Toggle("Ableton Link", isOn: $link.enabled)
+                    if link.enabled {
+                        LabeledContent("Sesión") {
+                            Text(link.peers == 0 ? "sin otras apps" : "\(link.peers) \(link.peers == 1 ? "app" : "apps") conectadas")
+                                .foregroundStyle(.secondary)
+                        }
+                        if let bpm = link.sessionBPM {
+                            LabeledContent("Tempo") { Text(String(format: "%.1f BPM", bpm)).monospacedDigit().foregroundStyle(.secondary) }
+                        }
+                    }
+                    Text("Comparte tempo y compás con Live, Resolume, R3NE y cualquier app con Link en la misma red. Un cambio de tempo en Foton (tap, fader, DJ Link o MIDI clock) va a la sesión. Mientras el master de DJ Link manda el beat, Link solo recibe el tempo.")
+                        .font(.caption).foregroundStyle(.secondary)
+                    Text("Esta build incluye el SDK de Link (GPL): solo para uso local hasta tener la licencia de Ableton.")
+                        .font(.caption2).foregroundStyle(.tertiary)
+                } else {
+                    Text("Esta build no incluye el SDK de Link. Para usarlo en tu Mac: ./scripts/ableton_link.sh y vuelve a compilar. Mientras tanto, sincroniza Ableton por MIDI clock.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
         .formStyle(.grouped)

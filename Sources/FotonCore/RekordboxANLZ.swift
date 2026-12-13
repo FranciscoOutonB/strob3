@@ -148,10 +148,27 @@ public struct AnalyzedTrack: Hashable, Identifiable, Sendable {
     public var audio: URL
     public var dat: URL
     public var ext: URL?
+    /// What the USB database says about the track (title, artist, key…), when there is one.
+    public var info: RekordboxPDB.Track?
+    /// Cover image file, when the export has one.
+    public var artwork: URL?
+    /// The audio file (and its analysis) were on disk when the library was read.
+    public var available = true
     public var id: String { audio.path }
 
-    /// Stable rekordbox-style id from the path, for status packets and dbserver lookups.
+    public init(audio: URL, dat: URL, ext: URL? = nil, info: RekordboxPDB.Track? = nil) {
+        self.audio = audio
+        self.dat = dat
+        self.ext = ext
+        self.info = info
+    }
+
+    public var title: String { info?.title.nonEmpty ?? audio.deletingPathExtension().lastPathComponent }
+    public var artist: String { info?.artist ?? "" }
+
+    /// The database id, or a stable id from the path, for status packets and dbserver lookups.
     public var rekordboxID: Int {
+        if let id = info?.id, id > 0 { return id }
         var h: UInt32 = 2_166_136_261
         for b in audio.path.utf8 { h = (h ^ UInt32(b)) &* 16_777_619 }
         return Int(h & 0x7FFF_FFFF) | 1
@@ -160,7 +177,18 @@ public struct AnalyzedTrack: Hashable, Identifiable, Sendable {
     /// Fills beat grid, cues, waveforms and structure from the analysis files.
     public func metadata() -> TrackMetadata {
         var t = TrackMetadata()
-        t.title = audio.deletingPathExtension().lastPathComponent
+        t.title = title
+        if let info {
+            t.artist = info.artist
+            t.album = info.album
+            t.key = info.key
+            t.durationSeconds = info.durationSeconds
+            if info.bpm > 0 { t.bpm = info.bpm }
+        }
+        if let artwork, let data = try? Data(contentsOf: artwork) {
+            t.artwork = data
+            t.artworkID = rekordboxID
+        }
         guard let dat = try? [UInt8](Data(contentsOf: dat)) else { return t }
         let ext = self.ext.flatMap { try? [UInt8](Data(contentsOf: $0)) }
         ANLZ.load(dat: dat, ext: ext, into: &t)
@@ -169,10 +197,50 @@ public struct AnalyzedTrack: Hashable, Identifiable, Sendable {
 }
 
 public enum RekordboxLibrary {
+    public struct Contents: Sendable {
+        public var tracks: [AnalyzedTrack] = []
+        public var playlists: [RekordboxPDB.Playlist] = []
+        /// True when titles and playlists came from export.pdb.
+        public var fromDatabase = false
+    }
+
+    /// A USB export with its database (tracks, playlists), or any analysis folder without one.
+    public static func load(_ folder: URL) -> Contents {
+        let fm = FileManager.default
+        for root in [folder, folder.deletingLastPathComponent()] {
+            let pdb = root.appendingPathComponent("PIONEER/rekordbox/export.pdb")
+            guard fm.fileExists(atPath: pdb.path), let data = try? Data(contentsOf: pdb),
+                  let db = try? RekordboxPDB(data: data) else { continue }
+            let tracks = db.tracks.values.compactMap { t -> AnalyzedTrack? in
+                guard !t.filePath.isEmpty else { return nil }
+                let audio = root.appendingPathComponent(t.filePath)
+                let dat = root.appendingPathComponent(t.analyzePath)
+                let ext = dat.deletingPathExtension().appendingPathExtension("EXT")
+                var track = AnalyzedTrack(audio: audio, dat: dat, ext: fm.fileExists(atPath: ext.path) ? ext : nil, info: t)
+                // Listed even when the file is gone (shown with a "?"), so the playlists stay complete.
+                track.available = fm.fileExists(atPath: audio.path) && fm.fileExists(atPath: dat.path)
+                if !t.artworkPath.isEmpty {
+                    // The database lists the small thumbnail; exports also carry a larger "_m" version.
+                    let small = root.appendingPathComponent(t.artworkPath)
+                    let large = small.deletingPathExtension().path + "_m." + small.pathExtension
+                    track.artwork = fm.fileExists(atPath: large) ? URL(fileURLWithPath: large) : small
+                }
+                return track
+            }
+            .sorted { ($0.artist.lowercased(), $0.title.lowercased()) < ($1.artist.lowercased(), $1.title.lowercased()) }
+            return Contents(tracks: tracks, playlists: db.playlists, fromDatabase: true)
+        }
+        return Contents(tracks: scan(folder))
+    }
+
     /// rekordbox's own analysis folder on this Mac.
     public static var localAnalysisFolder: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Pioneer/rekordbox/share/PIONEER/USBANLZ", isDirectory: true)
+        #if os(macOS)
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        #else
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        #endif
+        return home.appendingPathComponent("Library/Pioneer/rekordbox/share/PIONEER/USBANLZ", isDirectory: true)
     }
 
     /// Finds analysed tracks under `folder`: a USB export (its root or PIONEER folder), a USBANLZ folder,
@@ -201,4 +269,8 @@ public enum RekordboxLibrary {
         }
         return tracks.sorted { $0.audio.lastPathComponent.localizedStandardCompare($1.audio.lastPathComponent) == .orderedAscending }
     }
+}
+
+extension String {
+    var nonEmpty: String? { isEmpty ? nil : self }
 }

@@ -188,6 +188,31 @@ public struct DJLinkSimulator: Sendable {
         public var pitch: Double
         public var onAir: Bool
         public var lastBeat = 0
+        /// Loop region (ms) and whether the playhead is held in it.
+        public var loopStartMs: Double?
+        public var loopEndMs: Double?
+        public var looping = false
+        /// Where CUE returns to; a paused deck sitting here reports "paused at cue".
+        public var cuePointMs: Double?
+        /// Playing backwards.
+        public var reverse = false
+        /// Following the master's tempo (and beats, unless `bpmSyncOnly`).
+        public var synced = false
+        /// Synced but nudged: tempo only.
+        public var bpmSyncOnly = false
+        /// Jog mode: vinyl (true) or CDJ.
+        public var vinyl = true
+        /// Slip mode is on.
+        public var slip = false
+        public var masterTempo = false
+        /// Key shift in semitones (−12…12).
+        public var keyShift = 0
+        /// Pitch fader position when something else moves the speed (nudge, sync, brake); nil = `pitch`.
+        public var faderPitch: Double?
+        /// A hand holds the jog of a playing deck: it reports "playing" but doesn't move.
+        public var jogHeld = false
+        /// CUE held while paused (cue play).
+        public var cuePlaying = false
 
         public init(number: Int, rekordboxID: Int, track: TrackMetadata, playing: Bool = false, positionMs: Double = 0,
                     since: Double = 0, pitch: Double = 0, onAir: Bool = false) {
@@ -203,7 +228,12 @@ public struct DJLinkSimulator: Sendable {
     }
 
     public private(set) var decks: [Deck]
+    /// Our master deck (0: none of ours).
     public var masterDeck: Int
+    /// _M~h~_ of the master deck while it hands the role to another device.
+    public var masterHandoffTo: Int?
+    /// _Sync~n~_ every deck reports.
+    public var syncNumber = 1
     /// Model name in status packets.
     public var playerName = "CDJ-SIM"
 
@@ -283,8 +313,61 @@ public struct DJLinkSimulator: Sendable {
 
     func position(of deck: Deck, at time: Double) -> Double {
         guard deck.playing else { return deck.positionMs }
-        let ms = deck.positionMs + (time - deck.since) * 1000 * (1 + deck.pitch / 100)
-        return min(ms, Double(deck.track.durationSeconds * 1000))
+        let direction = deck.reverse ? -1.0 : 1.0
+        var ms = deck.positionMs + (time - deck.since) * 1000 * (1 + deck.pitch / 100) * direction
+        // An active loop sends the playhead back to its start every time it reaches the end (or the end, in reverse).
+        if deck.looping, let start = deck.loopStartMs, let end = deck.loopEndMs, end > start {
+            if !deck.reverse, deck.positionMs < end, ms >= end {
+                ms = start + (ms - start).truncatingRemainder(dividingBy: end - start)
+            } else if deck.reverse, deck.positionMs >= start, ms < start {
+                ms = end - (start - ms).truncatingRemainder(dividingBy: end - start)
+            }
+        }
+        return min(max(ms, 0), Double(deck.track.durationSeconds * 1000))
+    }
+
+    /// Sets the loop region and turns it on or off, keeping the playhead where it is.
+    public mutating func setLoop(_ number: Int, startMs: Double?, endMs: Double?, active: Bool, at time: Double) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        decks[i].positionMs = position(of: decks[i], at: time)
+        decks[i].since = time
+        decks[i].loopStartMs = startMs
+        decks[i].loopEndMs = endMs
+        decks[i].looping = active && startMs != nil && endMs != nil
+    }
+
+    public mutating func setReverse(_ number: Int, _ reverse: Bool, at time: Double) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        decks[i].positionMs = position(of: decks[i], at: time)
+        decks[i].since = time
+        decks[i].reverse = reverse
+    }
+
+    /// Changes deck state that doesn't move the playhead (flags reported in status packets).
+    public mutating func update(_ number: Int, _ change: (inout Deck) -> Void) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        change(&decks[i])
+    }
+
+    public mutating func setCuePoint(_ number: Int, _ ms: Double?) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        decks[i].cuePointMs = ms
+    }
+
+    /// Play state code as CDJs report it: 3 playing, 4 looping, 5 paused, 6 paused at the cue, 0x11 track ended.
+    static func playState(_ d: Deck, at ms: Double) -> Int {
+        let length = Double(d.track.durationSeconds * 1000)
+        if length > 0, ms >= length - 1 { return 0x11 }
+        if d.cuePlaying { return 7 }
+        if d.jogHeld { return 3 }
+        if d.playing { return d.looping ? 4 : 3 }
+        if let cue = d.cuePointMs, abs(cue - ms) < 30 { return 6 }
+        return 5
+    }
+
+    public mutating func setCues(_ number: Int, _ cues: [DJCue]) {
+        guard let i = decks.firstIndex(where: { $0.number == number }) else { return }
+        decks[i].track.cues = cues.sorted { ($0.positionMs, $0.hotCue) < ($1.positionMs, $1.hotCue) }
     }
 
     public mutating func setPlaying(_ number: Int, _ playing: Bool, at time: Double) {
@@ -321,6 +404,9 @@ public struct DJLinkSimulator: Sendable {
         decks[i].positionMs = 0
         decks[i].since = time
         decks[i].lastBeat = 0
+        decks[i].loopStartMs = nil
+        decks[i].loopEndMs = nil
+        decks[i].looping = false
     }
 
     public mutating func seek(_ number: Int, toMs ms: Int, at time: Double) {
@@ -329,34 +415,67 @@ public struct DJLinkSimulator: Sendable {
         decks[i].since = time
     }
 
-    /// Packets the decks would send at `time`: status and precise position always, a beat packet when a beat starts.
+    /// Packets the decks would send at `time`: status and precise position always, a beat packet when a beat starts
+    /// (only for tracks with a beat grid, like real players).
     public mutating func packets(at time: Double) -> [DJLink.Packet] {
         var out: [DJLink.Packet] = []
         for i in decks.indices {
             let d = decks[i]
+            out.append(.status(status(of: d, at: time)))
             let ms = position(of: d, at: time)
             let grid = d.track.beatGrid
-            let beatIndex = grid.lastIndex { Double($0.timeMs) <= ms } ?? 0
-            let beatNumber = beatIndex + 1
-            let bpm = d.track.bpm ?? 120
-            let beatInBar = grid.isEmpty ? 1 : grid[beatIndex].beatInBar
-            let nextCue = d.track.cues.filter { Double($0.positionMs) > ms }.map(\.positionMs).min()
-            let barsToCue = nextCue.map { Int((Double($0) - ms) / (60_000 / bpm) / 4) + 1 }.flatMap { $0 <= 64 ? $0 : nil }
-            out.append(.status(DJLink.Status(
-                device: d.number, name: playerName, trackSourcePlayer: d.number, trackSlot: 3, trackType: 1,
-                rekordboxID: d.rekordboxID, playState: d.playing ? 3 : 5, isPlaying: d.playing,
-                isMaster: d.number == masterDeck, isSynced: true, isOnAir: d.onAir, pitch: d.pitch, bpm: bpm,
-                beat: beatNumber, beatInBar: beatInBar, barsToCue: barsToCue)))
+            let bpm = grid.last { Double($0.timeMs) <= ms }?.bpm ?? d.track.bpm
             out.append(.position(DJLink.Position(device: d.number, trackLengthSeconds: d.track.durationSeconds,
-                                                 positionMs: Int(ms), pitch: d.pitch, effectiveBPM: bpm * (1 + d.pitch / 100))))
-            if d.playing && beatNumber != d.lastBeat {
+                                                 positionMs: Int(ms), pitch: d.pitch,
+                                                 effectiveBPM: bpm.map { $0 * (1 + d.pitch / 100) })))
+            guard d.playing, !grid.isEmpty, let beatIndex = grid.lastIndex(where: { Double($0.timeMs) <= ms }) else { continue }
+            let beatNumber = beatIndex + 1
+            if beatNumber != d.lastBeat {
                 decks[i].lastBeat = beatNumber
                 let next = beatIndex + 1 < grid.count ? Double(grid[beatIndex + 1].timeMs) - ms : 0
-                out.append(.beat(DJLink.Beat(device: d.number, bpm: bpm, pitch: d.pitch, beatInBar: beatInBar,
-                                             nextBeatMs: Int(next))))
+                out.append(.beat(DJLink.Beat(device: d.number, bpm: grid[beatIndex].bpm, pitch: d.pitch,
+                                             beatInBar: grid[beatIndex].beatInBar, nextBeatMs: Int(next / (1 + d.pitch / 100)))))
             }
         }
         return out
+    }
+
+    /// The status packet a deck sends at `time`.
+    public func status(of d: Deck, at time: Double) -> DJLink.Status {
+        let ms = position(of: d, at: time)
+        let grid = d.track.beatGrid
+        let beatIndex = grid.lastIndex { Double($0.timeMs) <= ms }
+        // Without a beat grid the player knows neither the beat nor (reliably) the bar.
+        let beat: Int? = grid.isEmpty ? nil : (beatIndex.map { $0 + 1 } ?? 0)
+        let bpm = beatIndex.map { grid[$0].bpm } ?? d.track.bpm
+        // Cue countdown in beats, to the next memory point within 64 bars.
+        let nextCue = d.track.cues.filter { $0.hotCue == 0 && Double($0.positionMs) > ms + 1 }.map(\.positionMs).min()
+        let beatsToCue = beat.flatMap { b in
+            nextCue.flatMap { cue in grid.lastIndex { $0.timeMs <= cue }.map { $0 + 1 - b } }
+        }.flatMap { $0 <= 256 ? $0 : nil }
+        var s = DJLink.Status(
+            device: d.number, name: playerName, trackSourcePlayer: d.number, trackSlot: 3, trackType: 1,
+            rekordboxID: d.rekordboxID, playState: Self.playState(d, at: ms), isPlaying: d.playing || d.jogHeld,
+            isMaster: d.number == masterDeck, isSynced: d.synced, isOnAir: d.onAir, pitch: d.pitch, bpm: bpm,
+            beat: beat, beatInBar: beatIndex.map { grid[$0].beatInBar } ?? 0, beatsToCue: beatsToCue)
+        s.syncNumber = syncNumber
+        s.masterHandoffTo = d.number == masterDeck ? masterHandoffTo : nil
+        s.isBpmOnlySynced = d.bpmSyncOnly
+        s.faderPitch = d.faderPitch
+        s.isReverse = d.reverse
+        s.isVinyl = d.vinyl
+        s.isSlipping = d.slip && d.looping
+        s.isJogHeld = d.jogHeld
+        s.masterTempo = d.masterTempo
+        s.key = DJKey(name: d.track.key)?.atTempo(pitch: d.pitch, masterTempo: d.masterTempo)
+        s.keyShiftCents = d.keyShift * 100
+        if d.looping, let start = d.loopStartMs, let end = d.loopEndMs {
+            s.loopStartMs = Int(start)
+            s.loopEndMs = Int(end)
+            let beatMs = bpm.map { 60_000 / $0 } ?? 0
+            s.loopBeats = beatMs > 0 ? Int(((end - start) / beatMs + 0.02).rounded(.down)) : 0 // whole beats only
+        }
+        return s
     }
 
     /// Metadata the simulated players would serve over dbserver.

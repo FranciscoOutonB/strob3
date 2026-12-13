@@ -1,0 +1,6 @@
+module CAbletonLink [system] {
+    header "abl_link.h"
+    link "abl_link"
+    link "c++"
+    export *
+}

@@ -23,7 +23,7 @@ extension ChannelKind {
         case .intensity: .dimmer
         case .pan, .tilt: .position
         case .gobo: .gobo
-        case .red, .green, .blue, .white, .amber, .uv, .cyan, .magenta, .yellow, .lime, .colorWheel: .color
+        case .red, .green, .blue, .white, .amber, .uv, .cyan, .magenta, .yellow, .lime, .coolWhite, .warmWhite, .colorWheel: .color
         case .zoom, .focus, .iris, .prism, .shutter: .beam
         case .speed, .control, .generic: .control
         }
@@ -52,11 +52,38 @@ public struct FixtureValues: Codable, Hashable, Sendable {
     public var follow: Follow?
     /// Feature groups taken from a preset. Resolved at playback, so updating the preset updates every user.
     public var presets: [FeatureGroup: UUID] = [:]
+    /// Per-subfixture values.
+    public var cells: [Int: CellValues] = [:]
 
     public init() {}
 
+    private enum CodingKeys: String, CodingKey { case values, pan, tilt, raw, follow, presets, cells }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        values = try c.decodeIfPresent([ChannelKind: Double].self, forKey: .values) ?? [:]
+        pan = try c.decodeIfPresent(Double.self, forKey: .pan)
+        tilt = try c.decodeIfPresent(Double.self, forKey: .tilt)
+        raw = try c.decodeIfPresent([String: Int].self, forKey: .raw) ?? [:]
+        follow = try c.decodeIfPresent(Follow.self, forKey: .follow)
+        presets = try c.decodeIfPresent([FeatureGroup: UUID].self, forKey: .presets) ?? [:]
+        cells = try c.decodeIfPresent([Int: CellValues].self, forKey: .cells) ?? [:]
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(values, forKey: .values)
+        try c.encodeIfPresent(pan, forKey: .pan)
+        try c.encodeIfPresent(tilt, forKey: .tilt)
+        try c.encode(raw, forKey: .raw)
+        try c.encodeIfPresent(follow, forKey: .follow)
+        try c.encode(presets, forKey: .presets)
+        if !cells.isEmpty { try c.encode(cells, forKey: .cells) }
+    }
+
     public var isEmpty: Bool {
         values.isEmpty && pan == nil && tilt == nil && raw.isEmpty && follow == nil && presets.isEmpty
+            && cells.values.allSatisfy(\.isEmpty)
     }
 
     /// Whether `kind` is set explicitly (pan and tilt included).
@@ -72,6 +99,8 @@ public struct FixtureValues: Codable, Hashable, Sendable {
     public func touches(_ feature: FeatureGroup, mode: FixtureMode) -> Bool {
         if presets[feature] != nil { return true }
         if values.keys.contains(where: { $0.feature == feature }) { return true }
+        if cells.values.contains(where: { c in c.values.keys.contains { $0.feature == feature }
+            || (feature == .position && (c.pan != nil || c.tilt != nil)) }) { return true }
         if feature == .position && (pan != nil || tilt != nil || follow != nil) { return true }
         return raw.keys.contains { name in mode.channels.first { $0.name == name }?.kind.feature == feature }
     }
@@ -85,6 +114,16 @@ public struct FixtureValues: Codable, Hashable, Sendable {
             tilt = nil
             follow = nil
         }
+        var kept: [Int: CellValues] = [:]
+        for (n, var cell) in cells {
+            cell.values = cell.values.filter { $0.key.feature != feature }
+            if feature == .position {
+                cell.pan = nil
+                cell.tilt = nil
+            }
+            if !cell.isEmpty { kept[n] = cell }
+        }
+        cells = kept
         raw = raw.filter { name, _ in mode.channels.first { $0.name == name }?.kind.feature != feature }
     }
 
@@ -107,6 +146,7 @@ public struct FixtureValues: Codable, Hashable, Sendable {
         if let t = newer.tilt { tilt = t }
         raw.merge(newer.raw) { _, new in new }
         if let f = newer.follow { follow = f }
+        for (n, cell) in newer.cells { cells[n, default: CellValues()].merge(cell) }
     }
 
     /// Replaces preset references with the preset's values for `fixtureID`, explicit values on top.
@@ -131,6 +171,7 @@ public struct FixtureValues: Codable, Hashable, Sendable {
         if let pan { result.pan = pan }
         if let tilt { result.tilt = tilt }
         result.raw.merge(raw) { _, new in new }
+        for (n, cell) in cells { result.cells[n, default: CellValues()].merge(cell) }
         return result
     }
 
@@ -146,6 +187,16 @@ public struct FixtureValues: Codable, Hashable, Sendable {
             }
         }
         if feature == .position && fixture.profile.isMovingHead { v.follow = fixture.follow }
+        // Subfixtures that differ from the whole fixture.
+        for (n, cell) in fixture.state.cells {
+            var c = CellValues()
+            c.values = cell.values.filter { $0.key.feature == feature }
+            if feature == .position {
+                c.pan = cell.pan
+                c.tilt = cell.tilt
+            }
+            if !c.isEmpty { v.cells[n] = c }
+        }
         return v
     }
 }

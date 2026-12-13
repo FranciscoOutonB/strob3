@@ -145,7 +145,9 @@ public enum DBParse {
             let value = item.arguments[1].number ?? 0
             let label = item.arguments[3].text ?? ""
             switch (item.arguments[6].number ?? 0) & 0xFFFF {
-            case 0x0004: t.title = label
+            case 0x0004:
+                t.title = label
+                if let art = item.arguments[safe: 8]?.number, art > 0 { t.artworkID = art }
             case 0x0007: t.artist = label
             case 0x0002: t.album = label
             case 0x000B: t.durationSeconds = value
@@ -331,6 +333,12 @@ public final class DBServerClient {
         return r.type == 0x4702 ? DBParse.cues(original: r.arguments[safe: 3]?.bytes ?? []) : []
     }
 
+    public func artwork(slot: Int, trackType: Int, artworkID: Int) throws -> Data? {
+        let r = try request(0x2003, [dmst(Self.menuData, slot: slot, trackType: trackType), .number4(UInt32(artworkID))])
+        guard r.type == 0x4002, let blob = r.arguments[safe: 3]?.bytes, !blob.isEmpty else { return nil }
+        return Data(blob)
+    }
+
     public func waveformPreview(slot: Int, trackType: Int, id: Int) throws -> [UInt8] {
         let r = try request(0x2004, [dmst(Self.menuData, slot: slot, trackType: trackType), .number4(1),
                                      .number4(UInt32(id)), .number4(0)])
@@ -359,6 +367,9 @@ public final class DBServerClient {
         try client.metadata(slot: key.slot, trackType: key.trackType, id: key.rekordboxID, into: &t)
         t.beatGrid = (try? client.beatGrid(slot: key.slot, trackType: key.trackType, id: key.rekordboxID)) ?? []
         t.cues = (try? client.cues(slot: key.slot, trackType: key.trackType, id: key.rekordboxID)) ?? []
+        if let art = t.artworkID {
+            t.artwork = try? client.artwork(slot: key.slot, trackType: key.trackType, artworkID: art)
+        }
         t.waveformPreview = (try? client.waveformPreview(slot: key.slot, trackType: key.trackType, id: key.rekordboxID)) ?? []
         t.waveformDetail = (try? client.waveformDetail(slot: key.slot, trackType: key.trackType, id: key.rekordboxID)) ?? []
         if let tag = try? client.analysisTag("PWV5", file: "EXT", slot: key.slot, trackType: key.trackType, id: key.rekordboxID) {

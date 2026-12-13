@@ -8,9 +8,17 @@ public enum DMXRenderer {
     public static func render(_ fixtures: [Fixture], grandMaster: Double = 1, blackout: Bool = false) -> [Int: [UInt8]] {
         var frames: [Int: [UInt8]] = [:]
         for fixture in fixtures {
-            var frame = frames[fixture.universe] ?? [UInt8](repeating: 0, count: universeSize)
-            write(fixture, into: &frame, master: blackout ? 0 : grandMaster)
-            frames[fixture.universe] = frame
+            // Main patch plus multipatch copies; unpatched fixtures don't output.
+            var targets = fixture.isPatched ? [PatchAddress(universe: fixture.universe, address: fixture.address)] : []
+            targets += fixture.extraPatches.filter { $0.universe >= 1 && $0.address >= 1 }
+            for target in targets {
+                var copy = fixture
+                copy.universe = target.universe
+                copy.address = target.address
+                var frame = frames[target.universe] ?? [UInt8](repeating: 0, count: universeSize)
+                write(copy, into: &frame, master: blackout ? 0 : grandMaster)
+                frames[target.universe] = frame
+            }
         }
         return frames
     }
@@ -19,27 +27,64 @@ public enum DMXRenderer {
         let mode = fixture.mode
         let state = fixture.state
         let profile = fixture.profile
+        let cells = mode.cells
+        let hasCells = cells.contains { $0 != nil }
+        // A dimmer channel for the whole fixture (a master) next to per-cell dimmers.
+        let hasMasterDimmer = zip(mode.channels, cells).contains { $0.kind == .intensity && $1 == nil }
         // Fixtures without a dimmer get a virtual one: their color channels are scaled by intensity.
         let virtualDimmer = !mode.has(.intensity)
-        let dimmer = state[.intensity] * min(max(master, 0), 1)
+        // Cells without their own dimmer channel: a cell level (from a phaser or pattern) scales their colors.
+        let cellsHaveDimmer = zip(mode.channels, cells).contains { $0.kind == .intensity && $1 != nil }
+        let level = min(max(master, 0), 1)
+        let dimmer = state[.intensity] * level
+
+        func cellIntensity(_ n: Int) -> Double {
+            if let v = state.cells[n]?.values[.intensity] {
+                // With a master dimmer the cell is a share of it; without one, it's the cell's own level.
+                return hasMasterDimmer ? v : v * level
+            }
+            return hasMasterDimmer ? 1 : dimmer
+        }
 
         for (offset, channel) in mode.channels.enumerated() {
             let index = fixture.address - 1 + offset
             guard index >= 0, index < universeSize else { continue }
+            let cell = hasCells ? cells[offset] : nil
+            let cellState = cell.flatMap { state.cells[$0] }
 
             let normalized: Double?
             switch channel.kind {
             case .intensity:
-                normalized = dimmer
+                normalized = cell.map(cellIntensity) ?? dimmer
             case .pan:
-                normalized = profile.panRange > 0 ? (fixture.physicalPan + profile.panRange / 2) / profile.panRange : 0.5
+                let logical = cellState?.pan ?? state.pan
+                let model = fixture.invertPan ? -logical : logical
+                let physical = fixture.outputAngles(physicalPan: model, physicalTilt: 0).pan
+                normalized = profile.panRange > 0 ? (physical + profile.panRange / 2) / profile.panRange : 0.5
             case .tilt:
-                normalized = profile.tiltRange > 0 ? (fixture.physicalTilt + profile.tiltRange / 2) / profile.tiltRange : 0.5
+                let logical = cellState?.tilt ?? state.tilt
+                let model = fixture.invertTilt ? -logical : logical
+                let physical = fixture.outputAngles(physicalPan: 0, physicalTilt: model).tilt
+                normalized = profile.tiltRange > 0 ? (physical + profile.tiltRange / 2) / profile.tiltRange : 0.5
+            case .coolWhite, .warmWhite:
+                // Not under any dimmer channel: follow the head's / cell's intensity and the master.
+                let v = state.value(channel.kind, cell: cell)
+                if let cell {
+                    normalized = v * (hasMasterDimmer ? dimmer * (state.cells[cell]?.values[.intensity] ?? 1) : cellIntensity(cell))
+                } else {
+                    normalized = v * dimmer
+                }
             case let kind where kind.isColor:
-                let v = state[kind]
-                normalized = virtualDimmer ? v * dimmer : v
+                let v = state.value(kind, cell: cell)
+                if virtualDimmer {
+                    normalized = v * (cell.map { state.cells[$0]?.values[.intensity] ?? 1 } ?? 1) * dimmer
+                } else if let cell, !cellsHaveDimmer, let share = state.cells[cell]?.values[.intensity] {
+                    normalized = v * share
+                } else {
+                    normalized = v
+                }
             case let kind where kind.isContinuous:
-                normalized = state[kind]
+                normalized = state.value(kind, cell: cell)
             default:
                 normalized = nil
             }
