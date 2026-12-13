@@ -20,6 +20,16 @@ APP="build/$NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS"
 cp ".build/release/$EXEC" "$APP/Contents/MacOS/$EXEC"
+# App icon: the Icon Composer file (Liquid Glass, light/dark) compiled to Assets.car + a .icns fallback.
+ICON_SRC="branding/strob3/STROB3.icon"
+ICON_KEYS=""
+if [[ "$EXEC" == "Foton" && -d "$ICON_SRC" ]]; then
+  mkdir -p "$APP/Contents/Resources"
+  xcrun actool "$ICON_SRC" --compile "$APP/Contents/Resources" --platform macosx \
+    --minimum-deployment-target 14.0 --app-icon STROB3 \
+    --output-partial-info-plist "build/icon-partial.plist" >/dev/null
+  ICON_KEYS="<key>CFBundleIconFile</key><string>STROB3</string><key>CFBundleIconName</key><string>STROB3</string>"
+fi
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -28,6 +38,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIdentifier</key><string>$ID</string>
   <key>CFBundleExecutable</key><string>$EXEC</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  $ICON_KEYS
   <key>CFBundleShortVersionString</key><string>0.1</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
