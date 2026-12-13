@@ -3,9 +3,8 @@ import Foundation
 import Testing
 @testable import FotonCore
 
-/// A real show from Foton, for the iPad runner tests (not in the repo: 50 MB). FOTON_TEST_SHOW points elsewhere.
-private let realShowURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FOTON_TEST_SHOW"]
-    ?? "/Users/fran/Downloads/victor Chicho.json")
+/// A large real show for the iPad runner tests, not in the repo. Set FOTON_TEST_SHOW to its path to run them.
+private let realShowURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["FOTON_TEST_SHOW"] ?? "/nonexistent")
 private let hasRealShow = FileManager.default.fileExists(atPath: realShowURL.path)
 
 /// Swift writes dictionaries keyed by UUID as [key, value, key, value…] in hash order, which changes

@@ -111,7 +111,7 @@ import Testing
 
     @Test func macTellsTheIPadWhereToDownloadTheShow() {
         var mac = RemoteStatus()
-        mac.show = "victor Chicho"
+        mac.show = "Gira"
         mac.webPort = 8080
         var ipad = RemoteStatus()
         for m in mac.messages() { ipad.apply(m) }

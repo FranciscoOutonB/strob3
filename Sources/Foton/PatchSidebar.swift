@@ -50,6 +50,17 @@ struct PatchSidebar: View {
                 .onDelete { controller.show.fixtures.remove(atOffsets: $0) }
             }
         }
+        .overlay {
+            if controller.show.fixtures.isEmpty {
+                ContentUnavailableView {
+                    Label("Sin luminarias", systemImage: "light.recessed")
+                } description: {
+                    Text("Añade luminarias de la librería, importa un GDTF o un MVR, o baja perfiles de Open Fixture Library.")
+                } actions: {
+                    Button("Añadir luminarias (⇧⌘N)") { controller.toggleDrawer(.addFixtures) }
+                }
+            }
+        }
         .contextMenu(forSelectionType: UUID.self) { _ in
             Button("Seguir marcador activo") { controller.followSelected() }
             Button("Dejar de seguir") { controller.stopFollowingSelected() }
@@ -127,7 +138,7 @@ struct AddFixturePanel: View {
                 }
                 HStack {
                     Button("Importar archivo…") { controller.importLibrary() }
-                        .help("GDTF, Open Fixture Library (.json) o perfiles de Foton")
+                        .help("GDTF, Open Fixture Library (.json) o perfiles de STROB3")
                     Button("Buscar en OFL…") { controller.sideDrawer = .library }
                         .help("Busca y descarga perfiles de open-fixture-library.org")
                 }

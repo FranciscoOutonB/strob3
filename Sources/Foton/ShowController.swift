@@ -377,6 +377,7 @@ final class ShowController {
     }
 
     func setBPM(_ bpm: Double) {
+        guard bpm.isFinite else { return }
         storage.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
         structureRevision &+= 1
     }
@@ -2279,7 +2280,7 @@ final class ShowController {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json] + [UTType(filenameExtension: "gdtf")].compactMap { $0 }
         panel.allowsMultipleSelection = true
-        panel.message = "Elige perfiles GDTF (.gdtf), de Open Fixture Library (.json) o exportados por Foton"
+        panel.message = "Elige perfiles GDTF (.gdtf), de Open Fixture Library (.json) o exportados por STROB3"
         guard panel.runModal() == .OK else { return }
         var errors: [String] = []
         for url in panel.urls {
@@ -2304,7 +2305,7 @@ final class ShowController {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "mvr")].compactMap { $0 }
         panel.nameFieldStringValue = "\(showName).mvr"
-        panel.message = "El rig de Foton (luminarias, patch, posiciones y rotaciones) para Depence u otro software"
+        panel.message = "El rig de STROB3 (luminarias, patch, posiciones y rotaciones) para Depence u otro software"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try MVR.export(show.fixtures, layerName: showName).write(to: url)
@@ -2506,6 +2507,7 @@ final class ShowController {
 
     /// Replaces the whole show (no prompts): clean, no undo history.
     private func replaceShow(_ newShow: Show, url: URL?) {
+        isDemo = false
         restoring = true
         storage = newShow
         restoring = false
@@ -2516,6 +2518,11 @@ final class ShowController {
     }
 
     /// Starts an empty show without asking (used to build the demo).
+    /// The sample show loaded on first launch: the UI tells the user, since its output starts off.
+    var isDemo = false
+    /// The user closed the first-light hint this session.
+    var startHintDismissed = false
+
     func startEmptyShow() {
         replaceShow(Show(), url: nil)
     }
@@ -2715,7 +2722,7 @@ final class ShowController {
         let name = source?.deletingPathExtension().deletingPathExtension().lastPathComponent ?? "Sin título"
         let a = NSAlert()
         a.messageText = "Hay cambios sin guardar de la sesión anterior"
-        a.informativeText = "Foton se cerró con cambios sin guardar en «\(name)». ¿Quieres recuperarlos?"
+        a.informativeText = "STROB3 se cerró con cambios sin guardar en «\(name)». ¿Quieres recuperarlos?"
         a.addButton(withTitle: "Recuperar")
         a.addButton(withTitle: "Descartar")
         guard a.runModal() == .alertFirstButtonReturn,

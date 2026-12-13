@@ -204,6 +204,8 @@ public enum DMXPacket {
 public final class UDPSender: @unchecked Sendable {
     private let fd: Int32
     public private(set) var boundInterface: String?
+    /// errno of the last failed send (EINVAL for an address that isn't an IPv4), 0 after a good one.
+    public private(set) var lastErrno: Int32 = 0
 
     /// - Parameter sourcePort: local port to send from. Art-Net nodes expect 6454 (some drop anything else);
     ///   shared with other Art-Net software through SO_REUSEPORT. Falls back to any port if it can't be bound.
@@ -226,6 +228,9 @@ public final class UDPSender: @unchecked Sendable {
         }
         var ttl: UInt8 = 8
         setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
+        // Never block the output thread on a full buffer or a flaky interface: a frame that can't go now is
+        // dropped (the next one carries the same state 25 ms later).
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
     }
 
     deinit { close(fd) }
@@ -252,7 +257,10 @@ public final class UDPSender: @unchecked Sendable {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { return false }
+        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
+            lastErrno = EINVAL
+            return false
+        }
         let sent = bytes.withUnsafeBytes { buf in
             withUnsafePointer(to: &addr) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -260,7 +268,15 @@ public final class UDPSender: @unchecked Sendable {
                 }
             }
         }
-        return sent == bytes.count
+        if sent == bytes.count {
+            lastErrno = 0
+            return true
+        }
+        let code = errno
+        // A full buffer is momentary: the frame is dropped, it isn't an error to show.
+        if code == EAGAIN || code == ENOBUFS { return true }
+        lastErrno = code
+        return false
     }
 }
 
@@ -347,21 +363,43 @@ public final class DMXOutput: @unchecked Sendable {
         sequence = sequence &+ 1
         if settings.proto == .sACN, sequence == 0 { sequence = 1 } // 0 is valid but some receivers dislike it
         var ok = true
+        var failure: Int32 = 0
         for (universe, data) in frames {
             switch settings.proto {
             case .artNet:
                 let packet = DMXPacket.artDmx(universe: max(0, universe - 1 + settings.artNetOffset), sequence: sequence, data: data)
-                ok = udp.send(packet, host: settings.host(for: universe), port: 6454) && ok
+                if !udp.send(packet, host: settings.host(for: universe), port: 6454) { ok = false; failure = udp.lastErrno }
             case .sACN:
                 let packet = DMXPacket.sacn(universe: universe, sequence: sequence, priority: settings.sacnPriority,
-                                            cid: cid, sourceName: "Foton", data: data)
+                                            cid: cid, sourceName: "STROB3", data: data)
                 let routed = settings.host(for: universe)
                 let host = routed.isEmpty || routed == "255.255.255.255"
                     ? DMXPacket.sacnMulticastAddress(universe: universe) : routed
-                ok = udp.send(packet, host: host, port: 5568) && ok
+                if !udp.send(packet, host: host, port: 5568) { ok = false; failure = udp.lastErrno }
             }
         }
-        if !ok { errors.append("Red: \(String(cString: strerror(errno)))") }
+        if !ok { errors.append(Self.describe(networkError: failure)) }
+    }
+
+    /// Marks errors the operator fixes in macOS's Local Network privacy setting.
+    public static let localNetworkHint = "Red local"
+
+    /// What a failed send means, in words an operator can act on.
+    public static func describe(networkError code: Int32) -> String {
+        switch code {
+        case EHOSTUNREACH, EPERM, EACCES:
+            "macOS no deja salir a la red. Permite STROB3 en Ajustes del Sistema › Privacidad y seguridad › \(localNetworkHint)."
+        case ENETUNREACH, ENETDOWN:
+            "No hay red: conecta el cable o el Wi‑Fi de la red de luces, o elige otra interfaz."
+        case EADDRNOTAVAIL:
+            "La interfaz elegida no tiene dirección IP. Revisa el cable o elige otra interfaz."
+        case EINVAL:
+            "La dirección de destino no es una IP válida. Revisa la configuración de salida."
+        case 0:
+            "No se pudo enviar por la red."
+        default:
+            "Red: \(String(cString: strerror(code)))"
+        }
     }
 
     private func sendUSB(_ frames: [Int: [UInt8]], _ settings: OutputSettings, _ errors: inout [String]) {

@@ -262,7 +262,8 @@ final class ShowHost {
     }
 
     /// Downloads the show open in Foton on the Mac (Foton → Ajustes → Control remoto → control web).
-    func receive(from address: String) async {
+    /// - Parameter key: the web control's key; an address pasted with `?k=…` brings its own.
+    func receive(from address: String, key: String? = nil) async {
         var text = address.trimmingCharacters(in: .whitespaces)
         if !text.contains("://") { text = "http://" + text }
         guard var components = URLComponents(string: text), components.host?.isEmpty == false else {
@@ -271,6 +272,7 @@ final class ShowHost {
         }
         if components.port == nil { components.port = 8080 }
         components.path = "/api/show"
+        if let key, !key.isEmpty { components.queryItems = [URLQueryItem(name: "k", value: key)] }
         guard let url = components.url else { return }
         message = "Recibiendo de \(components.host ?? "")…"
         do {
@@ -278,7 +280,9 @@ final class ShowHost {
             request.timeoutInterval = 30
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                message = "Foton no mandó el show (¿control web encendido en la Mac?)"
+                message = (response as? HTTPURLResponse)?.statusCode == 401
+                    ? "Falta la clave del control web: pega el enlace completo que muestra STROB3 en la Mac"
+                    : "STROB3 no mandó el show (¿control web encendido en la Mac?)"
                 return
             }
             let show = try ShowFile.decode(data)
@@ -327,7 +331,7 @@ final class LiveAudioInput {
         AVAudioApplication.requestRecordPermission { granted in
             Task { @MainActor in
                 guard granted else {
-                    onError("Sin permiso de micrófono: actívalo en Ajustes → Foton.")
+                    onError("Sin permiso de micrófono: actívalo en Ajustes → STROB3.")
                     return
                 }
                 onError(self.begin())

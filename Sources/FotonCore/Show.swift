@@ -126,8 +126,8 @@ public struct Show: Codable, Sendable {
     /// First address in `universe` with `footprint` free consecutive channels.
     public func nextFreeAddress(universe: Int, footprint: Int) -> Int? {
         var used = [Bool](repeating: false, count: 513)
-        for f in fixtures where f.universe == universe && f.isPatched {
-            for a in f.address...min(f.lastAddress, 512) { used[a] = true }
+        for f in fixtures where f.universe == universe && f.isPatched && (1...512).contains(f.address) {
+            for a in f.address...max(f.address, min(f.lastAddress, 512)) { used[a] = true }
         }
         var start = 1
         while start + footprint - 1 <= 512 {

@@ -53,9 +53,14 @@ public struct ZipArchive {
         }
     }
 
+    /// Largest file we'll inflate from a GDTF (description.xml and thumbnails are far smaller).
+    static let maxEntrySize = 64 << 20
+
     /// Raw deflate (COMPRESSION_ZLIB in Apple's Compression is raw deflate, no zlib header).
     static func inflate(_ input: [UInt8], size: Int) -> Data? {
         guard size > 0 else { return Data() }
+        // The size comes from the zip header: refuse zip bombs instead of allocating whatever it claims.
+        guard size <= maxEntrySize else { return nil }
         var out = [UInt8](repeating: 0, count: size)
         let n = compression_decode_buffer(&out, size, input, input.count, nil, COMPRESSION_ZLIB)
         return n == size ? Data(out) : nil
@@ -250,6 +255,8 @@ public enum GDTFImporter {
                 }
             }
             // Channels by DMX offset; gaps (unused offsets) become generic placeholders.
+            // Geometry references shift offsets; keep only what fits in a universe.
+            slots = slots.filter { (1...512).contains($0.offset) }
             guard let last = slots.map(\.offset).max() else { return [] }
             let byOffset = Dictionary(slots.map { ($0.offset, $0.def) }, uniquingKeysWith: { a, _ in a })
             return (1...last).map { byOffset[$0] ?? ChannelDefinition(name: "Sin uso \($0)", kind: .generic) }
@@ -310,7 +317,10 @@ public enum GDTFImporter {
                 if reference != nil, reference?.offset == nil, let o = a["DMXOffset"].flatMap(Int.init) { reference?.offset = o }
             case "DMXChannel":
                 var c = Channel()
-                c.offsets = (a["Offset"] ?? "").split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                // DMX offsets are 1…512 and a channel is at most 4 bytes; anything else is a broken file.
+                c.offsets = Array((a["Offset"] ?? "").split(separator: ",")
+                    .compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                    .filter { (1...512).contains($0) }.prefix(4))
                 c.geometry = a["Geometry"] ?? ""
                 c.highlight = a["Highlight"].map { Self.dmxValue($0, bytes: max(c.offsets.count, 1)) }
                 // GDTF 1.0 keeps the default on the channel; later versions on the first function.

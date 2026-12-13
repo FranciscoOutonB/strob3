@@ -101,7 +101,8 @@ public enum DMXRenderer {
 
     /// Splits a 0…1 value into coarse (level 0), fine (level 1) or ultra-fine (level 2) bytes.
     static func byte(of value: Double, level: Int) -> UInt8 {
-        let clamped = min(max(value, 0), 1)
+        // `min`/`max` let NaN through and UInt32(NaN) traps: a non-finite value is dark.
+        let clamped = value.isFinite ? min(max(value, 0), 1) : 0
         let full = UInt32((clamped * 16_777_215).rounded()) // 24-bit
         switch level {
         case 0: return UInt8(full >> 16)

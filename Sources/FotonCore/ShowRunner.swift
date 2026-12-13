@@ -258,12 +258,14 @@ public final class ShowRunner {
     }
 
     public func setBPM(_ bpm: Double) {
+        guard bpm.isFinite else { return }
         show.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
         hasChanges = true
     }
 
     /// Adopts an external tempo (Ableton Link session) without marking the show as edited.
     public func followTempo(_ bpm: Double) {
+        guard bpm.isFinite else { return }
         show.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
     }
 

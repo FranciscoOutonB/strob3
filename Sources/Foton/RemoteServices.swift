@@ -2,7 +2,6 @@ import CoreMIDI
 import Foundation
 import FotonCore
 import Observation
-import SystemConfiguration
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -40,6 +39,30 @@ final class RemoteControl {
         midiMap.mappings.first { $0.target == target }?.trigger
     }
     private(set) var oscError: String?
+    /// Which devices may control the show over OSC (approved on this Mac).
+    var oscAccess = RemoteControl.loadAccess() {
+        didSet {
+            guard oscAccess != oldValue else { return }
+            if let data = try? JSONEncoder().encode(oscAccess) { UserDefaults.standard.set(data, forKey: "oscAccess") }
+            // Drop feedback to anyone no longer allowed.
+            subscribers = subscribers.filter { oscAccess.allowed.contains(Self.ip($0.key)) || OSCAccess.isLocal(Self.ip($0.key)) || !oscAccess.requireApproval }
+            clients = subscribers.keys.sorted()
+        }
+    }
+
+    private static func loadAccess() -> OSCAccess {
+        guard let data = UserDefaults.standard.data(forKey: "oscAccess"),
+              let access = try? JSONDecoder().decode(OSCAccess.self, from: data) else { return OSCAccess() }
+        return access
+    }
+
+    /// "192.168.1.20:9000" → "192.168.1.20"
+    static func ip(_ endpoint: String) -> String {
+        endpoint.split(separator: ":").dropLast().joined(separator: ":")
+    }
+
+    /// Most OSC clients that get feedback.
+    static let maxSubscribers = 32
     private(set) var lastActivity: String?
     private(set) var clients: [String] = []
     private(set) var midiSources: [String] = []
@@ -48,13 +71,21 @@ final class RemoteControl {
     /// Bonjour ad so the iPad remote finds Foton without typing an address.
     @ObservationIgnored private var bonjour: NetService?
     static let bonjourType = "_foton-osc._udp."
-    /// "Foton · MacBook de…" / "Foton Dev · …": the app name tells two instances on one Mac apart.
+    /// "STROB3 · MacBook de…" / "STROB3 Dev · …": the app name tells two instances on one Mac apart.
     /// The computer name comes from local config (no DNS lookup, unlike Host.current()).
+    /// The computer's name usually carries its owner's ("MacBook de Ana"), so the ad uses a short random id
+    /// instead; the operator can see it in Ajustes to tell two Macs apart.
     static var bonjourName: String {
-        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Foton"
-        guard let computer = SCDynamicStoreCopyComputerName(nil, nil) as String? else { return app }
-        return String("\(app) · \(computer)".prefix(63))
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "STROB3"
+        return "\(app) · \(bonjourID)"
     }
+
+    static let bonjourID: String = {
+        if let id = UserDefaults.standard.string(forKey: "bonjourID"), !id.isEmpty { return id }
+        let id = String(UUID().uuidString.prefix(4))
+        UserDefaults.standard.set(id, forKey: "bonjourID")
+        return id
+    }()
     /// Bands from the R3NE Bands plugin, filled on the OSC queue (see restartOSC).
     @ObservationIgnored nonisolated let oscBands = OSCBandsInput()
     @ObservationIgnored private let midi = MIDIInput()
@@ -80,16 +111,29 @@ final class RemoteControl {
         restartOSC()
         midi.setEnabled(midiEnabled)
         web.controller = controller
-        web.setEnabled(webEnabled, port: webPort)
+        web.setEnabled(webEnabled, port: webPort, key: webKey)
     }
 
     // MARK: Web remote
 
     var webEnabled = UserDefaults.standard.bool(forKey: "webEnabled") {
-        didSet { UserDefaults.standard.set(webEnabled, forKey: "webEnabled"); web.setEnabled(webEnabled, port: webPort) }
+        didSet { UserDefaults.standard.set(webEnabled, forKey: "webEnabled"); web.setEnabled(webEnabled, port: webPort, key: webKey) }
     }
     var webPort = UserDefaults.standard.object(forKey: "webPort") as? Int ?? 8080 {
-        didSet { UserDefaults.standard.set(webPort, forKey: "webPort"); web.setEnabled(webEnabled, port: webPort) }
+        didSet { UserDefaults.standard.set(webPort, forKey: "webPort"); web.setEnabled(webEnabled, port: webPort, key: webKey) }
+    }
+    /// Secret in the control page's link: without it, nobody else on the venue's network can run the show.
+    var webKey = UserDefaults.standard.string(forKey: "webKey").flatMap { $0.count >= 8 ? $0 : nil } ?? RemoteControl.newWebKey() {
+        didSet { UserDefaults.standard.set(webKey, forKey: "webKey"); web.setEnabled(webEnabled, port: webPort, key: webKey) }
+    }
+
+    /// 10 characters from an alphabet without look-alikes (~50 bits): easy to read off the screen, hard to guess.
+    static func newWebKey() -> String {
+        let alphabet = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        var generator = SystemRandomNumberGenerator()
+        let key = String((0..<10).map { _ in alphabet.randomElement(using: &generator)! })
+        UserDefaults.standard.set(key, forKey: "webKey")
+        return key
     }
     @ObservationIgnored let web = WebRemote()
 
@@ -162,7 +206,17 @@ final class RemoteControl {
 
     private func received(_ messages: [OSCMessage], from sender: sockaddr_in) {
         let key = OSCServer.describe(sender)
+        let ip = Self.ip(key)
+        let before = oscAccess.pending
+        switch oscAccess.decide(ip) {
+        case .allow: break
+        case .pending:
+            if oscAccess.pending != before { lastActivity = "OSC: \(ip) pide permiso para controlar el show" }
+            return
+        case .deny: return
+        }
         let isNew = subscribers[key] == nil
+        guard !isNew || subscribers.count < Self.maxSubscribers else { return }
         subscribers[key] = (sender, Date())
         if isNew {
             clients = subscribers.keys.sorted()
@@ -293,6 +347,7 @@ extension ShowController {
         s.show = showName
         s.timecode = timecode
         s.webPort = remote.webEnabled ? remote.webPort : 0
+        s.webKey = remote.webEnabled ? remote.webKey : ""
         s.bpm = current.bpm
         s.master = grandMaster
         s.blackout = blackout

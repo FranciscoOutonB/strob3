@@ -25,6 +25,8 @@ enum Run {
         var http = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/design")!)
         http.httpMethod = "POST"
         http.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // STROB3 writes this file when it starts; only this user can read it.
+        if let token = DesignToken.read() { http.setValue(token, forHTTPHeaderField: "X-Design-Token") }
         http.httpBody = try JSONSerialization.data(withJSONObject: request)
         http.timeoutInterval = 10
         let done = DispatchSemaphore(value: 0)

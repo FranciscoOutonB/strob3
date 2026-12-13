@@ -37,8 +37,8 @@ public enum ANLZ {
 
     /// PQTZ: beat number in bar, tempo ×100, time in ms.
     public static func beatGrid(_ s: [UInt8]) -> [BeatGridEntry] {
-        let count = be(s, 20, 4)
         let start = headerLength(s)
+        let count = min(be(s, 20, 4), max(s.count - start, 0) / 8)
         return (0..<count).compactMap { i in
             let o = start + i * 8
             guard o + 8 <= s.count else { return nil }

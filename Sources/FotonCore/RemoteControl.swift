@@ -67,14 +67,21 @@ public enum OSCArgument: Equatable, Sendable {
     case string(String)
     case bool(Bool)
 
+    /// The argument as a number. NaN and infinity come back as nil and huge values are clamped, so a single
+    /// malformed packet can't reach a trapping `Int(_:)` or poison the master/BPM with NaN.
     public var number: Double? {
-        switch self {
+        let v: Double? = switch self {
         case .int(let v): Double(v)
         case .float(let v): Double(v)
         case .bool(let v): v ? 1 : 0
         case .string(let s): Double(s)
         }
+        guard let v, v.isFinite else { return nil }
+        return min(max(v, -Self.limit), Self.limit)
     }
+
+    /// Largest magnitude a remote number may have: a full UInt32 (colors are 0xRRGGBB), far below Int's range.
+    static let limit = Double(UInt32.max)
 }
 
 public struct OSCMessage: Equatable, Sendable {
@@ -429,6 +436,8 @@ public struct RemoteStatus: Equatable, Sendable {
     public var timecode = ""
     /// Port of Foton's web control on the Mac (0 = off). The iPad downloads the show from it (`/api/show`).
     public var webPort = 0
+    /// Key the web control asks for (`?k=`). Only OSC clients the Mac accepts get it.
+    public var webKey = ""
     public var bpm = 120.0
     public var master = 1.0
     public var blackout = false
@@ -487,6 +496,7 @@ public struct RemoteStatus: Equatable, Sendable {
         var m: [OSCMessage] = [
             OSCMessage("/foton/state/show", [.string(show)]),
             OSCMessage("/foton/state/web", [.int(Int32(webPort))]),
+            OSCMessage("/foton/state/webkey", [.string(webKey)]),
             OSCMessage("/foton/state/timecode", [.string(timecode)]),
             OSCMessage("/foton/state/bpm", [.float(Float(bpm))]),
             OSCMessage("/foton/state/master", [.float(Float(master))]),
@@ -590,6 +600,7 @@ public struct RemoteStatus: Equatable, Sendable {
         switch (parts.count, parts[2]) {
         case (3, "show"): show = text ?? show
         case (3, "web"): webPort = count ?? webPort
+        case (3, "webkey"): webKey = text ?? webKey
         case (3, "timecode"): timecode = text ?? timecode
         case (3, "bpm"): bpm = number ?? bpm
         case (3, "master"): master = number ?? master

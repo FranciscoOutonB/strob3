@@ -24,6 +24,37 @@ struct RemoteControlView: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = remote.oscError { Text(error).foregroundStyle(.red) }
+                Toggle("Pedir aprobación a equipos nuevos", isOn: $remote.oscAccess.requireApproval)
+                    .help("Apagado, cualquier equipo de la red puede controlar el show por OSC")
+                ForEach(remote.oscAccess.pending, id: \.self) { ip in
+                    HStack {
+                        Label("\(ip) quiere controlar el show", systemImage: "exclamationmark.circle.fill")
+                            .foregroundStyle(.orange)
+                        Spacer()
+                        Button("Permitir") { remote.oscAccess.allow(ip) }
+                        Button("Bloquear", role: .destructive) { remote.oscAccess.block(ip) }
+                    }
+                }
+                if !remote.oscAccess.allowed.isEmpty || !remote.oscAccess.blocked.isEmpty {
+                    DisclosureGroup("Equipos aprobados y bloqueados") {
+                        ForEach(remote.oscAccess.allowed.sorted(), id: \.self) { ip in
+                            HStack {
+                                Label(ip, systemImage: "checkmark.circle").foregroundStyle(.green)
+                                Spacer()
+                                Button("Quitar") { remote.oscAccess.forget(ip) }
+                            }
+                        }
+                        ForEach(remote.oscAccess.blocked.sorted(), id: \.self) { ip in
+                            HStack {
+                                Label(ip, systemImage: "nosign").foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Quitar") { remote.oscAccess.forget(ip) }
+                            }
+                        }
+                    }
+                }
+                Text("Este Mac aparece en el iPad como «\(RemoteControl.bonjourName)». Los equipos nuevos quedan en espera hasta que los apruebes aquí; este mismo Mac (Companion local) siempre puede.")
+                    .font(.caption).foregroundStyle(.secondary)
                 LabeledContent("Clientes con feedback") {
                     Text(remote.clients.isEmpty ? "ninguno" : remote.clients.joined(separator: ", "))
                         .foregroundStyle(.secondary)
@@ -100,7 +131,7 @@ struct RemoteControlView: View {
                         }
                     }
                     TextField("Solo a dispositivos que contengan…", text: $remote.midiFeedbackDevice)
-                    Text("Los botones se encienden con el estado de Foton (executor activo, flash, blackout, strobe…). Los valores son la velocidad de nota: en controladores con pads de color eligen el color.")
+                    Text("Los botones se encienden con el estado de STROB3 (executor activo, flash, blackout, strobe…). Los valores son la velocidad de nota: en controladores con pads de color eligen el color.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -110,10 +141,23 @@ struct RemoteControlView: View {
                     TextField("", value: $remote.webPort, format: .number.grouping(.never)).frame(width: 70)
                 }
                 if remote.webEnabled {
-                    ForEach(WebRemote.urls(port: remote.webPort), id: \.self) { url in
-                        Link(url, destination: URL(string: url)!)
+                    ForEach(WebRemote.urls(port: remote.webPort, key: remote.webKey), id: \.self) { url in
+                        HStack(alignment: .top) {
+                            if let destination = URL(string: url) { Link(url, destination: destination) } else { Text(url) }
+                            Spacer()
+                            if let qr = QRCode.image(url) {
+                                Image(nsImage: qr).interpolation(.none).resizable().frame(width: 96, height: 96)
+                            }
+                        }
                     }
-                    Text("Ábrela desde el navegador de un teléfono en la misma red: GO, executors con flash, tap, strobe, blinder, master y línea de comandos.")
+                    LabeledContent("Clave") {
+                        HStack {
+                            Text(remote.webKey).font(.body.monospaced()).textSelection(.enabled)
+                            Button("Nueva") { remote.webKey = RemoteControl.newWebKey() }
+                                .help("Invalida los enlaces anteriores: los teléfonos tendrán que abrir el nuevo")
+                        }
+                    }
+                    Text("Escanea el código o abre el enlace desde un teléfono en la misma red: GO, executors con flash, tap, strobe, blinder, master y línea de comandos. Sin la clave del enlace no se puede controlar nada.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
                 if let error = remote.web.error { Text(error).foregroundStyle(.red) }

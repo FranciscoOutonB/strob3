@@ -113,5 +113,6 @@ extension ShowController {
         fire(list: s.cueLists[0].id, index: 0, fadeOverride: 0)
         selection = []
         markClean()
+        isDemo = true
     }
 }

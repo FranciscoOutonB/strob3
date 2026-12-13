@@ -8,13 +8,14 @@ import Darwin
 /// approach of beat-link's Crate Digger).
 public final class PlayerNFS {
     public enum Failure: LocalizedError {
-        case noSuchSlot, timeout, rpc(String), nfs(String, UInt32)
+        case noSuchSlot, timeout, rpc(String), nfs(String, UInt32), tooLarge(Int)
         public var errorDescription: String? {
             switch self {
             case .noSuchSlot: "Ese slot no se puede leer por red"
             case .timeout: "El player no respondió (NFS)"
             case .rpc(let m): "NFS: \(m)"
             case .nfs(let what, let status): "NFS \(what): error \(status)"
+            case .tooLarge(let size): "El archivo del player es demasiado grande (\(size / 1_048_576) MB)"
             }
         }
     }
@@ -78,6 +79,9 @@ public final class PlayerNFS {
         try withReopen { try resolve(path).info }
     }
 
+    /// Largest file we'll read off a player.
+    static let maxFileSize = 512 << 20
+
     /// NFS "stale file handle": the players drop handles now and then, even mid-file.
     static let stale: UInt32 = 70
     /// NFS I/O error: a busy player sometimes answers this; asking again works.
@@ -86,6 +90,8 @@ public final class PlayerNFS {
     /// The whole file at `path` ("/PIONEER/rekordbox/export.pdb").
     public func read(_ path: String) throws -> Data {
         var (handle, info) = try withReopen { try resolve(path) }
+        // The size comes from the player; a real export.pdb or ANLZ file is a few MB at most.
+        guard info.size <= Self.maxFileSize else { throw Failure.tooLarge(info.size) }
         var data = Data(capacity: info.size)
         var trouble = 0
         // Never hang on a player that keeps refusing: give up and let the caller try later.

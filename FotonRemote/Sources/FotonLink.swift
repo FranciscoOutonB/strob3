@@ -373,7 +373,7 @@ final class FotonLink {
         let port = status.webPort > 0 ? status.webPort : 8080
         let address = host.contains(":") && !host.contains(".") ? "[\(host)]:\(port)" : "\(host):\(port)"
         copiedShow = nil
-        await local.receive(from: address)
+        await local.receive(from: address, key: status.webKey)
         if local.message?.hasPrefix("Recibido") == true { copiedShow = local.showName }
     }
 
