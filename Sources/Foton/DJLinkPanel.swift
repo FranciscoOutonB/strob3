@@ -15,11 +15,11 @@ struct DJLinkPanel: View {
             if dj.enabled {
                 ScrollView(.horizontal) {
                     HStack(alignment: .top, spacing: 8) {
-                        if dj.players.isEmpty {
+                        if dj.loadedPlayers.isEmpty {
                             Text("Esperando players… (CDJs en la misma red, con Link activado)")
                                 .font(.callout).foregroundStyle(.secondary).padding()
                         }
-                        ForEach(dj.players, id: \.number) { PlayerCard(player: $0) }
+                        ForEach(dj.loadedPlayers, id: \.number) { PlayerCard(player: $0) }
                     }
                     .padding(8)
                 }
@@ -49,14 +49,18 @@ private struct DJLinkSettings: View {
             Toggle("Simulador (sin CDJs)", isOn: $dj.simulate)
                 .help("Dos decks virtuales con beat grid, cues y waveform, para armar triggers sin equipos")
             Picker("Red", selection: $dj.interface) {
-                Text("Automática").tag(String?.none)
+                Text(dj.detectedInterface.map { "Automática (\($0))" } ?? "Automática").tag(String?.none)
                 ForEach(NetworkInterface.list()) { Text("\($0.name) · \($0.address)").tag(Optional($0.name)) }
             }
             .disabled(dj.simulate)
+            Toggle("Hacerse pasar por un player", isOn: $dj.posesAsPlayer)
+                .help("Con 4 players en la red, pide la metadata con el número de otro player real. Sirve con equipos viejos sin USB legible por red, pero puede confundirlos en vivo. Apagado: lee el USB directo.")
             if let message = dj.message {
                 Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(4)
             }
             Spacer(minLength: 0)
+            Text(ProDJLinkNotice.short).font(.caption2).foregroundStyle(.tertiary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }
@@ -68,8 +72,10 @@ private struct PlayerCard: View {
 
     var body: some View {
         let dj = controller.djlink
-        let position = player.positionMs(at: dj.now)
         let meta = player.metadata
+        let source = controller.show.showlist.source
+        let pinned = source == .player(player.number)
+        let followed = controller.timeSourcePlayer?.number == player.number
         VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text("\(player.number)").font(.title2.bold().monospacedDigit())
@@ -78,32 +84,24 @@ private struct PlayerCard: View {
                     Text(player.ip).font(.caption2).foregroundStyle(.secondary)
                 }
                 Spacer()
+                if followed { badge(pinned ? "SIGUIENDO" : "SIGUIENDO · MASTER", true, .blue) }
                 badge("MASTER", player.isMaster, .orange)
                 badge("ON AIR", player.isOnAir, .red)
                 badge(player.isPlaying ? "▶" : "❚❚", true, player.isPlaying ? .green : .gray)
             }
-            Text(meta?.title ?? (player.trackKey == nil ? "Sin track" : "Cargando metadata…"))
-                .font(.callout.bold()).lineLimit(1)
-            Text([meta?.artist, meta?.key].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            HStack(spacing: 10) {
-                Text(player.effectiveBPM.map { String(format: "%.1f BPM", $0) } ?? "— BPM").font(.callout.monospacedDigit())
-                Text(String(format: "%+.1f%%", player.pitch)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                BeatDots(beatInBar: player.lastBeat?.beatInBar ?? player.status?.beatInBar ?? 0)
-                Spacer()
-                Text(position.map(formatTime) ?? "--:--").font(.callout.monospacedDigit())
-                if let bars = player.status?.barsToCue {
-                    Text("cue en \(bars)").font(.caption2).foregroundStyle(.orange)
+            HStack(spacing: 8) {
+                if let data = meta?.artwork, let image = NSImage(data: data) {
+                    Image(nsImage: image).resizable().aspectRatio(contentMode: .fill)
+                        .frame(width: 34, height: 34).clipShape(RoundedRectangle(cornerRadius: 3))
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(meta?.title ?? (player.trackKey == nil ? "Sin track" : "Cargando metadata…"))
+                        .font(.callout.bold()).lineLimit(1)
+                    Text([meta?.artist, meta?.key].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
-            WaveformDetailView(player: player, positionMs: position)
-                .frame(height: 38)
-            if let structure = meta?.structure {
-                StructureBar(structure: structure, durationMs: (meta?.durationSeconds ?? 0) * 1000, positionMs: position)
-                    .frame(height: 16)
-            }
-            WaveformPreviewView(metadata: meta, positionMs: position)
-                .frame(height: 30)
+            PlayerLive(number: player.number)
             if controller.djlink.simulate {
                 HStack {
                     Button(player.isPlaying ? "Pausa" : "Play") { dj.simulatorPlay(player.number, !player.isPlaying) }
@@ -122,6 +120,14 @@ private struct PlayerCard: View {
         .frame(width: 330)
         .background(RoundedRectangle(cornerRadius: 8).fill(.quaternary.opacity(player.isOnAir ? 0.9 : 0.4)))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(player.isMaster ? Color.orange : .clear, lineWidth: 1.5))
+        .overlay(RoundedRectangle(cornerRadius: 8).inset(by: -3).stroke(followed ? Color.blue : .clear, lineWidth: pinned ? 3 : 1.5))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            // Tap to follow this player; tap the followed one again to go back to the tempo master.
+            controller.show.showlist.source = pinned ? .master : .player(player.number)
+        }
+        .help(pinned ? "Siguiendo este player · toca para volver a seguir al master"
+                     : "Toca para que el tiempo, los triggers y el audio reactivo sigan a este player")
     }
 
     private func badge(_ text: String, _ on: Bool, _ color: Color) -> some View {
@@ -254,7 +260,7 @@ private struct TimeEnginePanel: View {
         let track = controller.currentShowTrack
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text(controller.timecode).font(.system(size: 26, weight: .semibold, design: .monospaced))
+                TimecodeReadout()
                 Spacer()
                 Picker("", selection: Binding(get: { showlist.rate }, set: { r in controller.show.showlist.rate = r })) {
                     ForEach(TimecodeRate.allCases, id: \.self) { Text($0.rawValue + " fps").tag($0) }
@@ -499,4 +505,50 @@ private func parseTimecode(_ text: String, rate: TimecodeRate) -> Int? {
     guard p.count == 4 else { return nil }
     let frames = ((p[0] * 3600 + p[1] * 60 + p[2]) * rate.nominal) + p[3]
     return Int((Double(frames) / rate.framesPerSecond * 1000).rounded())
+}
+
+/// The running timecode. Its own view: it changes ten times a second, and only these digits should redraw.
+private struct TimecodeReadout: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        Text(controller.timecode)
+            .font(.system(size: 26, weight: .semibold, design: .monospaced))
+            .fixedSize()
+    }
+}
+
+/// The moving part of a player card: tempo, beat, playhead, waveforms and song blocks. Its own view so
+/// only this redraws at UI rate; the name, track and badges above it follow `trackRevision`.
+private struct PlayerLive: View {
+    @Environment(ShowController.self) private var controller
+    let number: Int
+
+    var body: some View {
+        let dj = controller.djlink
+        if let player = dj.player(number) {
+            let position = player.positionMs(at: dj.now)
+            let meta = player.metadata
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 10) {
+                    Text(player.effectiveBPM.map { String(format: "%.1f BPM", $0) } ?? "— BPM").font(.callout.monospacedDigit())
+                    Text(String(format: "%+.1f%%", player.pitch)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    BeatDots(beatInBar: player.lastBeat?.beatInBar ?? player.status?.beatInBar ?? 0)
+                    Spacer()
+                    Text(position.map(formatTime) ?? "--:--").font(.callout.monospacedDigit())
+                    if let bars = player.status?.barsToCue {
+                        Text("cue en \(bars)").font(.caption2).foregroundStyle(.orange)
+                    }
+                }
+                WaveformDetailView(player: player, positionMs: position)
+                    .frame(height: 38)
+                if let structure = meta?.structure {
+                    StructureBar(structure: structure, durationMs: (meta?.durationSeconds ?? 0) * 1000, positionMs: position)
+                        .frame(height: 16)
+                }
+                WaveformPreviewView(metadata: meta, positionMs: position)
+                    .frame(height: 30)
+            }
+        }
+    }
 }

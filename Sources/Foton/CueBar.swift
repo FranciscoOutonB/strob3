@@ -16,10 +16,13 @@ struct CueBar: View {
             .buttonStyle(.borderedProminent)
             .tint(.green)
             .help("Siguiente cue de la lista seleccionada (⌘G)")
+            .midiMappable(.go)
             Button { controller.back() } label: { Image(systemName: "backward.fill") }
                 .help("Cue anterior (⇧⌘G)")
+                .midiMappable(.back)
             Button("Off") { controller.off() }
                 .help("Suelta la lista seleccionada")
+                .midiMappable(.off)
             let programmed = controller.programmer.fixtureCount
             Button { controller.clearProgrammer() } label: {
                 Text(programmed > 0 ? "Clear (\(programmed))" : "Clear").frame(minWidth: 64)
@@ -28,10 +31,12 @@ struct CueBar: View {
             .buttonStyle(.borderedProminent)
             .disabled(programmed == 0)
             .help("Suelta los valores del programmer y vuelve lo que reproducen las cues (⌘K)")
+            .midiMappable(.clear)
             Toggle(isOn: $controller.highlight) { Text("Highlight") }
                 .toggleStyle(.button)
                 .tint(.yellow)
                 .help("La selección a full, blanco y abierta mientras esté activo (⇧⌘H). Con ⌘] / ⌘[ recorres una a una.")
+                .midiMappable(.highlight)
             Button("Locate") { controller.locate() }
                 .help("Pone la selección a full, blanco, abierta y en home, en el programmer (⇧⌘L)")
                 .disabled(controller.selection.isEmpty)
@@ -103,7 +108,6 @@ private struct CueChip: View {
     @State private var editing = false
 
     var body: some View {
-        let progress = isCurrent ? controller.progress(of: list.id) : 1
         Button { controller.fire(list: list.id, index: index) } label: {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -114,8 +118,8 @@ private struct CueChip: View {
             }
             .frame(minWidth: 80, alignment: .leading)
             .overlay(alignment: .bottom) {
-                if isCurrent && progress < 1 {
-                    ProgressView(value: progress).progressViewStyle(.linear).offset(y: 6)
+                if isCurrent {
+                    FadeProgress(listID: list.id).offset(y: 6)
                 }
             }
         }

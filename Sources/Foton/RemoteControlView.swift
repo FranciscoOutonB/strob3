@@ -5,7 +5,8 @@ import SwiftUI
 struct RemoteControlView: View {
     @Environment(ShowController.self) private var controller
 
-    static let extraTargets: [MIDITarget] = [.strobe, .blinder, .chase]
+    static let extraTargets: [MIDITarget] = [.strobe, .blinder, .chase, .pulse, .sparkle, .kill]
+        + FlashColor.allCases.map { MIDITarget.colorFlash($0) }
         + (1...8).flatMap { [MIDITarget.execGo($0), .execLevel($0), .execFlash($0), .execOff($0)] }
 
     var body: some View {
@@ -36,6 +37,7 @@ struct RemoteControlView: View {
                     /foton/cmd "1 thru 4 at 50" (cualquier comando)
                     /foton/exec/N/flash [1|0] · /foton/exec/N/swap [1|0] (mientras se mantiene)
                     /foton/strobe 16 · /foton/chase 8 (0 apaga) · /foton/blinder [0|1] · /foton/fxoff
+                    /foton/pulse 4 · /foton/sparkle 8 (0 apaga) · /foton/kill [0|1] · /foton/fxcolor rojo ("" apaga)
                     Feedback: Foton responde a cada cliente con /foton/state/… (cue, bpm, niveles…).
                     """)
                     .font(.caption.monospaced())

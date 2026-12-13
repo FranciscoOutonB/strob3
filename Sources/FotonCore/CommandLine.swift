@@ -25,7 +25,16 @@ public enum Command: Equatable, Sendable {
     case strobe(BeatDivision?)
     case chase(BeatDivision?)
     case blinder(Bool?)
+    case pulse(BeatDivision?)
+    case sparkle(BeatDivision?)
+    /// Everything in the FX scope dark (nil toggles).
+    case kill(Bool?)
+    case colorFlash(FlashColor?)
     case fxOff
+    /// Copy the programming of fixtures (by number) onto others, in order: `clone 1 thru 4 at 11 thru 14`.
+    case clone(from: [Int], to: [Int])
+    /// Subfixtures to program (empty = the whole fixture): `celda 1 thru 6`, `cell odd`, `celda todas`.
+    case cells([Int], odd: Bool?)
 }
 
 public struct CommandError: Error, Equatable, LocalizedError {
@@ -84,6 +93,8 @@ public enum CommandParser {
 
     public static func parse(_ line: String) throws -> [Command] {
         if let fx = try parseFX(line) { return [fx] }
+        if let clone = try parseClone(line) { return [clone] }
+        if let cells = try parseCells(line) { return [cells] }
         var p = Parser(tokens: try tokenize(line))
         var commands: [Command] = []
         while !p.atEnd { commands.append(contentsOf: try p.clause()) }
@@ -91,7 +102,41 @@ public enum CommandParser {
         return commands
     }
 
-    /// `strobe 16`, `estrobo off`, `chase 8`, `blinder`, `blinder off`, `fx off`.
+    static func parseCells(_ line: String) throws -> Command? {
+        let lower = line.lowercased().trimmingCharacters(in: .whitespaces)
+        guard let head = ["celdas ", "celda ", "cells ", "cell "].first(where: { lower.hasPrefix($0) }) ?? (["celda", "cell", "celdas", "cells"].contains(lower) ? lower : nil) else { return nil }
+        let rest = String(lower.dropFirst(head.count)).trimmingCharacters(in: .whitespaces)
+        switch rest {
+        case "", "all", "todas", "off", "ninguna": return .cells([], odd: nil)
+        case "odd", "impares": return .cells([], odd: true)
+        case "even", "pares": return .cells([], odd: false)
+        default:
+            let nums = try parse(rest).flatMap { c -> [Int] in if case .select(let n, _) = c { return n } else { return [] } }
+            guard !nums.isEmpty else { throw CommandError(message: "celda: usa p. ej. celda 1 thru 6, celda impares o celda todas") }
+            return .cells(nums, odd: nil)
+        }
+    }
+
+    /// `clone 1 thru 4 at 11 thru 14`, `clonar 3 en 7 + 9`.
+    static func parseClone(_ line: String) throws -> Command? {
+        let lower = line.lowercased().trimmingCharacters(in: .whitespaces)
+        guard let head = ["clone ", "clonar "].first(where: { lower.hasPrefix($0) }) else { return nil }
+        let rest = String(lower.dropFirst(head.count))
+        let separators = [" at ", " en ", "@"]
+        guard let sep = separators.compactMap({ s in rest.range(of: s) }).first else {
+            throw CommandError(message: "clone: indica el destino, p. ej. clone 1 thru 4 at 11 thru 14")
+        }
+        func numbers(_ text: String) throws -> [Int] {
+            let commands = try parse(text.trimmingCharacters(in: .whitespaces))
+            let nums = commands.flatMap { c -> [Int] in if case .select(let n, _) = c { return n } else { return [] } }
+            guard !nums.isEmpty else { throw CommandError(message: "clone: «\(text)» no son luminarias") }
+            return nums
+        }
+        return .clone(from: try numbers(String(rest[..<sep.lowerBound])), to: try numbers(String(rest[sep.upperBound...])))
+    }
+
+    /// `strobe 16`, `estrobo off`, `chase 8`, `blinder`, `blinder off`, `pulso 4`, `sparkle 8`, `corte`,
+    /// `fxcolor rojo`, `fx off`.
     static func parseFX(_ line: String) throws -> Command? {
         let words = line.lowercased().split(whereSeparator: \.isWhitespace).map(String.init)
         guard let head = words.first else { return nil }
@@ -111,6 +156,19 @@ public enum CommandParser {
         case "blinder", "cegadora":
             guard let arg else { return .blinder(nil) }
             return .blinder(!["off", "0", "apagar", "no"].contains(arg))
+        case "pulse", "pulso":
+            return .pulse(words.count == 1 ? .quarter : try division("pulso"))
+        case "sparkle", "chispas":
+            return .sparkle(words.count == 1 ? .eighth : try division("sparkle"))
+        case "kill", "corte":
+            guard let arg else { return .kill(nil) }
+            return .kill(!["off", "0", "apagar", "no"].contains(arg))
+        case "fxcolor", "flashcolor":
+            guard let arg, !["off", "0", "apagar", "no"].contains(arg) else { return .colorFlash(nil) }
+            guard let color = FlashColor(name: arg) else {
+                throw CommandError(message: "fxcolor: usa rojo, verde, azul, ambar, blanco o uv")
+            }
+            return .colorFlash(color)
         case "fx" where ["off", "apagar", "0"].contains(arg ?? ""):
             return .fxOff
         default:

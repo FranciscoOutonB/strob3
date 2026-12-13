@@ -178,6 +178,33 @@ public struct CueList: Codable, Hashable, Identifiable, Sendable {
     public func trackedPhasers(upTo index: Int) -> [UUID]? {
         cues.prefix(index + 1).last { $0.phasers != nil }?.phasers
     }
+
+    /// Phasers this list controls: the ones any of its cues runs. A GO or Off on this executor starts and
+    /// stops only these, so executors of different groups never switch off each other's phasers.
+    public var ownedPhasers: Set<UUID> {
+        Set(cues.flatMap { $0.phasers ?? [] })
+    }
+
+    /// Running state of `phasers` after a GO to `index`: this list's phasers follow the cue, the rest are left as they are.
+    public func phaserStates(upTo index: Int, _ phasers: [Phaser]) -> [Phaser] {
+        guard let running = trackedPhasers(upTo: index).map(Set.init) else { return phasers }
+        let owned = ownedPhasers
+        return phasers.map { p in
+            var p = p
+            if owned.contains(p.id) { p.running = running.contains(p.id) }
+            return p
+        }
+    }
+
+    /// Running state of `phasers` after this executor is switched off: its phasers stop.
+    public func phaserStatesAfterOff(_ phasers: [Phaser]) -> [Phaser] {
+        let owned = ownedPhasers
+        return phasers.map { p in
+            var p = p
+            if owned.contains(p.id) { p.running = false }
+            return p
+        }
+    }
 }
 
 extension FixtureState {
@@ -235,6 +262,16 @@ public struct Playback: Sendable {
             }
             if wanted.pan != nil, s.pan == nil { s.pan = shown.pan }
             if wanted.tilt != nil, s.tilt == nil { s.tilt = shown.tilt }
+            // Cells fade from what each one shows now.
+            for (n, cell) in wanted.cells {
+                var c = s.cells[n] ?? CellValues()
+                for kind in cell.values.keys where c.values[kind] == nil {
+                    c.values[kind] = shown.value(kind, cell: n)
+                }
+                if cell.tilt != nil, c.tilt == nil { c.tilt = shown.cells[n]?.tilt ?? shown.tilt }
+                if cell.pan != nil, c.pan == nil { c.pan = shown.cells[n]?.pan ?? shown.pan }
+                s.cells[n] = c
+            }
             start[id] = s
         }
         // Fixtures this playback lit but the new cue doesn't track: fade their dimmer out.
@@ -299,6 +336,16 @@ public struct Playback: Sendable {
             if let b = target.pan { v.pan = lerp(a.pan ?? b, b, position) }
             if let b = target.tilt { v.tilt = lerp(a.tilt ?? b, b, position) }
             v.follow = position > 0 ? target.follow : a.follow ?? target.follow
+            for (n, cell) in target.cells {
+                let from = a.cells[n] ?? CellValues()
+                var c = CellValues()
+                for (kind, b) in cell.values {
+                    c.values[kind] = lerp(from.values[kind] ?? b, b, amount(kind.feature, id))
+                }
+                if let b = cell.tilt { c.tilt = lerp(from.tilt ?? b, b, position) }
+                if let b = cell.pan { c.pan = lerp(from.pan ?? b, b, position) }
+                v.cells[n] = c
+            }
             if let mode = modes[id] {
                 for (name, b) in target.raw {
                     let feature = mode.channels.first { $0.name == name }?.kind.feature ?? .control

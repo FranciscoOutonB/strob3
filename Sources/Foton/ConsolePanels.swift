@@ -22,6 +22,12 @@ struct PlaybackPanel: View {
                 HStack(alignment: .top, spacing: 8) {
                     ForEach(Array(controller.show.cueLists.enumerated()), id: \.element.id) { n, list in
                         ExecutorStrip(number: n + 1, list: list)
+                            // Drag an executor by its name onto another to take that slot.
+                            .dropDestination(for: String.self) { items, _ in
+                                guard let id = items.first.flatMap(UUID.init(uuidString:)), id != list.id else { return false }
+                                controller.moveList(id, to: n)
+                                return true
+                            }
                     }
                 }
                 .padding(10)
@@ -54,14 +60,23 @@ private struct ExecutorStrip: View {
                 .frame(width: 96)
             }
             .buttonStyle(.plain)
+            .draggable(list.id.uuidString) {
+                Text("\(number) \(list.name)").font(.caption.bold()).padding(6)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+            }
+            .help("Arrastra el nombre sobre otro executor para cambiarlo de lugar")
             HStack(alignment: .top, spacing: 6) {
                 VerticalFader(label: "Nivel", value: level, display: "\(Int((level.wrappedValue * 100).rounded()))%", tint: .yellow)
+                    .midiMappable(.execLevel(number))
                 VStack(spacing: 6) {
                     Button { controller.go(list: list.id) } label: { Text("GO").frame(width: 34) }
                         .buttonStyle(.borderedProminent).tint(.green)
+                        .midiMappable(.execGo(number))
                     Button { controller.back(list: list.id) } label: { Image(systemName: "backward.fill").frame(width: 34) }
+                        .midiMappable(.execBack(number))
                     Button { controller.off(list: list.id) } label: { Text("Off").frame(width: 34) }
                         .disabled(index == nil)
+                        .midiMappable(.execOff(number))
                 }
                 .controlSize(.small)
             }
@@ -71,13 +86,14 @@ private struct ExecutorStrip: View {
                     Text("Flash").font(.caption)
                 }
                 .help("Nivel al 100% mientras lo mantienes")
+                .midiMappable(.execFlash(number))
                 HoldButton(tint: .red, active: controller.swapping == list.id, onChange: { controller.setSwap(list.id, $0) }) {
                     Text("Swap").font(.caption)
                 }
                 .help("Solo este executor mientras lo mantienes")
             }
-            if index != nil, controller.progress(of: list.id) < 1 {
-                ProgressView(value: controller.progress(of: list.id)).frame(width: 96)
+            if index != nil {
+                FadeProgress(listID: list.id).frame(width: 96)
             }
         }
         .padding(6)
@@ -88,6 +104,11 @@ private struct ExecutorStrip: View {
                 newName = list.name
                 renaming = true
             }
+            Button("Mover a la izquierda") { controller.moveList(list.id, to: number - 2) }
+                .disabled(number == 1)
+            Button("Mover a la derecha") { controller.moveList(list.id, to: number) }
+                .disabled(number == controller.show.cueLists.count)
+            Divider()
             Button("Eliminar lista", role: .destructive) { controller.deleteList(list.id) }
                 .disabled(controller.show.cueLists.count < 2)
         }
@@ -165,6 +186,7 @@ private struct PresetColumn: View {
                             }
                         }
                         .help(flashMode ? "Se ve mientras lo mantienes" : "Aplica a la selección (por referencia)")
+                        .midiMappable(.preset(feature.number, n + 1))
                         .contextMenu {
                             Button("Actualizar con la selección") { controller.storePreset(feature, number: n + 1) }
                                 .disabled(controller.selection.isEmpty)

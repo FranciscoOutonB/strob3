@@ -3,7 +3,7 @@ import SwiftUI
 
 /// Right-hand drawer contents.
 enum SideDrawer {
-    case output, remote, addFixtures, sync, library
+    case output, remote, addFixtures, sync, library, venue, arrange, fixtureTools
 
     var title: String {
         switch self {
@@ -12,19 +12,27 @@ enum SideDrawer {
         case .addFixtures: "Añadir luminarias"
         case .sync: "Tiempo y sincronía"
         case .library: "Open Fixture Library"
+        case .venue: "Venue"
+        case .arrange: "Disposición"
+        case .fixtureTools: "Tipo, clonar y vínculos"
         }
     }
 }
 
 struct ContentView: View {
     @Environment(ShowController.self) private var controller
+    @State private var designColumns = NavigationSplitViewVisibility.all
 
     var body: some View {
-        NavigationSplitView {
+        // In Show the patch list is hidden (and not drawn), whatever the column was set to in Diseño.
+        let columns = Binding(get: { controller.workMode == .show ? .detailOnly : designColumns },
+                              set: { if controller.workMode == .design { designColumns = $0 } })
+        NavigationSplitView(columnVisibility: columns) {
             PatchSidebar()
                 .navigationSplitViewColumnWidth(min: 240, ideal: 280)
         } detail: {
             VStack(spacing: 0) {
+                if controller.remote.mapMode { MIDIMapBanner() }
                 // Drawers stacked vertically, each split into columns; scrolls when they don't fit.
                 WorkspaceView()
                 Divider()
@@ -41,6 +49,15 @@ struct ContentView: View {
                 .inspectorColumnWidth(min: 340, ideal: 420, max: 600)
         }
         .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Picker("Modo", selection: Binding(get: { controller.workMode }, set: { controller.setWorkMode($0) })) {
+                    Text(WorkMode.design.title).tag(WorkMode.design)
+                    Text(WorkMode.show.title).tag(WorkMode.show)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .help("Diseño: todo a la vista. Show: solo lo que operas, con su propia distribución y sin la lista de patch (⌥⌘S)")
+            }
             ToolbarItem(placement: .principal) {
                 Picker("Vista", selection: Binding(get: { controller.primaryStage }, set: { $0.map(controller.setStage) })) {
                     ForEach(PaneKind.stages, id: \.self) { Text($0.title).tag(Optional($0)) }
@@ -100,6 +117,9 @@ struct DrawerContainer: View {
                 case .addFixtures: AddFixturePanel()
                 case .sync: SyncSettingsView()
                 case .library: OFLBrowser()
+                case .venue: VenueEditor()
+                case .arrange: ArrangePanel()
+                case .fixtureTools: FixtureToolsPanel()
                 }
             }
         }
@@ -114,15 +134,36 @@ struct OutputStatus: View {
         let active = output.enabled || output.usbEnabled
         let parts = [output.enabled ? output.proto.rawValue + (output.interface.map { " · \($0)" } ?? "") : nil,
                      output.usbEnabled ? "USB U\(output.usbUniverse)" : nil].compactMap { $0 }
-        Button { controller.toggleDrawer(.output) } label: {
+        // Click: output settings. Arrow: switch between saved setups.
+        Menu {
+            if controller.outputPresets.isEmpty {
+                Text("Sin configuraciones guardadas")
+            }
+            ForEach(controller.outputPresets) { preset in
+                Button {
+                    controller.applyOutputPreset(preset.id)
+                } label: {
+                    if controller.currentOutputPreset?.id == preset.id {
+                        Label(preset.name, systemImage: "checkmark")
+                    } else {
+                        Text(preset.name)
+                    }
+                }
+            }
+            Divider()
+            Button("Configurar salida…") { controller.sideDrawer = .output }
+        } label: {
             HStack(spacing: 6) {
                 Circle()
                     .fill(!active ? Color.secondary : (controller.outputError == nil ? .green : .red))
                     .frame(width: 8, height: 8)
-                Text(active ? parts.joined(separator: " + ") : "Salida apagada")
+                Text(controller.currentOutputPreset?.name ?? (active ? parts.joined(separator: " + ") : "Salida apagada"))
             }
+        } primaryAction: {
+            controller.toggleDrawer(.output)
         }
-        .help(controller.outputError ?? "Configurar salida DMX")
+        .fixedSize()
+        .help(controller.outputError ?? "Clic: configurar salida DMX · flecha: cambiar de configuración guardada")
     }
 }
 
@@ -135,6 +176,7 @@ struct OutputSettingsView: View {
         @Bindable var controller = controller
         let output = controller.show.output
         Form {
+            OutputPresetsSection()
             Section("Red (Art-Net / sACN)") {
                 HStack {
                     Toggle("Enviar por red", isOn: $controller.show.output.enabled)
@@ -156,6 +198,14 @@ struct OutputSettingsView: View {
                 }
                 if let iface = interfaces.first(where: { $0.name == output.interface }) {
                     Text("IP \(iface.address) · máscara \(iface.netmask)").font(.caption).foregroundStyle(.secondary)
+                }
+                ForEach(interfaces.filter(\.isLinkLocal)) { iface in
+                    Label {
+                        Text("\(iface.name) tiene una IP automática (\(iface.address)): macOS no recibió ninguna. Los nodos Art-Net suelen tener IP fija (2.x.x.x o 10.x.x.x) y no se verán hasta que configures esta interfaz a mano en Ajustes del Sistema → Red, en la misma red que el nodo (por ejemplo 2.0.0.100, máscara 255.0.0.0).")
+                    } icon: {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                    .font(.caption)
                 }
                 Picker("Protocolo", selection: $controller.show.output.proto) {
                     ForEach(DMXProtocol.allCases, id: \.self) { Text($0.rawValue) }
@@ -205,8 +255,12 @@ struct OutputSettingsView: View {
                 ForEach(controller.nodes) { node in
                     HStack(alignment: .top) {
                         VStack(alignment: .leading, spacing: 1) {
-                            Text("\(node.shortName.isEmpty ? "Nodo" : node.shortName) · \(node.ip)")
+                            Text("\(node.shortName.isEmpty ? "Nodo" : node.shortName) · \(node.ip)" + (node.interface.map { " · por \($0)" } ?? ""))
                             Text(node.longName).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            if let reported = node.reportedIP {
+                                Text("Dice estar en \(reported), pero responde desde \(node.ip): se usa \(node.ip).")
+                                    .font(.caption).foregroundStyle(.orange)
+                            }
                             Text("Universos Art-Net: " + node.universes.map(String.init).joined(separator: ", ")
                                  + " → en Foton: " + node.universes.map { String(controller.appUniverse(forPortAddress: $0)) }.joined(separator: ", "))
                                 .font(.caption).foregroundStyle(.secondary)
@@ -242,5 +296,76 @@ struct OutputSettingsView: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+/// Saved output setups: switch between the node, Depence, a USB interface… in one click.
+struct OutputPresetsSection: View {
+    @Environment(ShowController.self) private var controller
+    @State private var naming = false
+    @State private var name = ""
+    @State private var renaming: OutputPreset?
+
+    var body: some View {
+        Section("Configuraciones guardadas") {
+            let current = controller.currentOutputPreset
+            ForEach(controller.outputPresets) { preset in
+                HStack {
+                    Image(systemName: current?.id == preset.id ? "checkmark.circle.fill" : "circle")
+                        .foregroundStyle(current?.id == preset.id ? Color.green : .secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(preset.name)
+                        Text(Self.summary(preset.settings)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    Spacer()
+                    if current?.id != preset.id {
+                        Button("Usar") { controller.applyOutputPreset(preset.id) }
+                    }
+                }
+                .contextMenu {
+                    Button("Actualizar con la salida actual") { controller.updateOutputPreset(preset.id) }
+                    Button("Renombrar…") {
+                        name = preset.name
+                        renaming = preset
+                    }
+                    Button("Eliminar", role: .destructive) { controller.deleteOutputPreset(preset.id) }
+                }
+            }
+            HStack {
+                Button("Guardar la salida actual…") {
+                    name = current == nil ? "" : "\(current!.name) 2"
+                    naming = true
+                }
+                Spacer()
+                if current == nil, !controller.outputPresets.isEmpty {
+                    Text("La salida actual no coincide con ninguna guardada").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            Text("Se guardan en la app (sirven para cualquier show). También puedes cambiar desde el indicador de salida en la barra superior.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .alert("Guardar configuración de salida", isPresented: $naming) {
+            TextField("Nombre (p. ej. Nodo ArtNet-512, Depence)", text: $name)
+            Button("Guardar") { controller.saveOutputPreset(named: name) }
+            Button("Cancelar", role: .cancel) {}
+        } message: {
+            Text("Si ya existe una con ese nombre, se actualiza.")
+        }
+        .alert("Renombrar configuración", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
+            TextField("Nombre", text: $name)
+            Button("Guardar") { if let p = renaming { controller.renameOutputPreset(p.id, to: name) } }
+            Button("Cancelar", role: .cancel) {}
+        }
+    }
+
+    static func summary(_ o: OutputSettings) -> String {
+        var parts: [String] = []
+        if o.enabled {
+            var net = o.proto.rawValue + (o.interface.map { " · \($0)" } ?? "") + " → " + o.host
+            if !o.routes.isEmpty { net += " · \(o.routes.count) rutas" }
+            parts.append(net)
+        }
+        if o.usbEnabled { parts.append("USB U\(o.usbUniverse)") }
+        return parts.isEmpty ? "Salida apagada" : parts.joined(separator: " + ")
     }
 }

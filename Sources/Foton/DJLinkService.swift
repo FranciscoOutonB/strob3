@@ -15,23 +15,42 @@ final class DJLinkService {
     var simulate = UserDefaults.standard.bool(forKey: "djlinkSimulate") {
         didSet { UserDefaults.standard.set(simulate, forKey: "djlinkSimulate"); restart() }
     }
-    /// Interface the CDJs are on (nil = first with a broadcast address).
+    /// Interface the CDJs are on (nil = automatic: the one where players announce themselves).
     var interface: String? = UserDefaults.standard.string(forKey: "djlinkInterface") {
         didSet { UserDefaults.standard.set(interface, forKey: "djlinkInterface"); restart() }
     }
+    /// With four players on the network no player number 1–4 is free for the dbserver. Off (default):
+    /// read the USB over NFS, or ask as 5/6 (CDJ-3000 only). On: pose as another real player, like
+    /// beat-link does; it works with older players but can confuse them during a live set.
+    var posesAsPlayer = UserDefaults.standard.bool(forKey: "djlinkPosesAsPlayer") {
+        didSet { UserDefaults.standard.set(posesAsPlayer, forKey: "djlinkPosesAsPlayer") }
+    }
+    /// In automatic mode, the interface where players were heard.
+    private(set) var detectedInterface: String?
     /// Our device number on the network (7 stays clear of players 1–6).
     var virtualDevice = 7
 
     private(set) var message: String?
     /// Bumped at UI rate so views refresh without following every packet.
     private(set) var revision = 0
+    /// Bumped only when what players are, load or do changes (track, metadata, master, play, on air),
+    /// for the views that don't need the moving playhead.
+    private(set) var trackRevision = 0
+    @ObservationIgnored private var trackSignature = 0
 
     @ObservationIgnored private(set) var state = DJLinkState()
     @ObservationIgnored private var simulator: DJLinkSimulator?
     @ObservationIgnored private var sockets: [UDPEndpoint] = []
+    /// Automatic mode: listens to announcements on every interface to find where the players are.
+    @ObservationIgnored private var scout: UDPEndpoint?
+    @ObservationIgnored private var boundInterface: String?
     @ObservationIgnored private var keepAliveTimer: Timer?
     @ObservationIgnored private var metadataCache: [TrackKey: TrackMetadata] = [:]
     @ObservationIgnored private var fetching = Set<TrackKey>()
+    /// Reads metadata straight from the players' USB/SD over NFS when their dbserver won't answer us.
+    @ObservationIgnored private let media = PlayerMediaLibrary(
+        cacheFolder: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Foton/rekordbox", isDirectory: true))
     /// When a fetch last failed, so retries wait a while.
     @ObservationIgnored private var failedAt: [TrackKey: Double] = [:]
     @ObservationIgnored private var ticks = 0
@@ -47,12 +66,26 @@ final class DJLinkService {
         return state.players.values.sorted { $0.number < $1.number }
     }
 
+    /// Players as of their last track/master/play change: for views without the moving playhead.
+    var loadedPlayers: [DJPlayer] {
+        _ = trackRevision
+        return state.players.values.sorted { $0.number < $1.number }
+    }
+
+    /// One player as it is now (refreshed at UI rate).
+    func player(_ number: Int) -> DJPlayer? {
+        _ = revision
+        return state.players[number]
+    }
+
     // MARK: Lifecycle
 
     func start() { restart() }
 
     private func restart() {
         sockets = []
+        scout = nil
+        boundInterface = nil
         keepAliveTimer?.invalidate()
         keepAliveTimer = nil
         state.reset()
@@ -65,10 +98,16 @@ final class DJLinkService {
             revision &+= 1
             return
         }
+        if interface == nil {
+            scout = try? UDPEndpoint(port: DJLink.announcePort, interface: nil) { [weak self] bytes in
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.scouted(bytes) } }
+            }
+        }
         guard let iface = chosenInterface() else {
             message = "No hay una interfaz de red con broadcast"
             return
         }
+        boundInterface = iface.name
         do {
             for port in [DJLink.announcePort, DJLink.beatPort, DJLink.statusPort] {
                 sockets.append(try UDPEndpoint(port: port, interface: iface.name) { [weak self] bytes in
@@ -85,18 +124,40 @@ final class DJLinkService {
         let packet = DJLink.keepAlive(name: "Foton", device: virtualDevice, mac: mac, ip: ip)
         let broadcast = iface.broadcast ?? "255.255.255.255"
         let sender = sockets.first
-        keepAliveTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { _ in
+        keepAliveTimer = Timer.commonModes(interval: 1.5) { _ in
             sender?.send(packet, to: broadcast, port: DJLink.announcePort)
         }
         sender?.send(packet, to: broadcast, port: DJLink.announcePort)
-        message = "Escuchando en \(iface.name) (\(iface.address)) como dispositivo \(virtualDevice)"
+        let how = interface == nil ? (detectedInterface == iface.name ? " (detectada: aquí están los CDJs)" : " (automática, buscando CDJs…)") : ""
+        message = "Escuchando en \(iface.name) (\(iface.address))\(how) como dispositivo \(virtualDevice)"
         revision &+= 1
     }
 
     private func chosenInterface() -> NetworkInterface? {
         let all = NetworkInterface.list()
         if let interface, let match = all.first(where: { $0.name == interface }) { return match }
+        if let detectedInterface, let match = all.first(where: { $0.name == detectedInterface }) { return match }
         return all.first { $0.broadcast != nil }
+    }
+
+    /// Automatic mode: a player announcing itself on another network moves us there.
+    private func scouted(_ bytes: [UInt8]) {
+        guard interface == nil, case .announcement(let a)? = DJLink.parse(bytes), a.name != "Foton",
+              let ip = Self.ipv4(a.ip) else { return }
+        guard let iface = NetworkInterface.list().first(where: { i in
+            guard let own = Self.ipv4(i.address), let mask = Self.ipv4(i.netmask), own != ip else { return false }
+            return own & mask == ip & mask
+        }) else { return }
+        // Once players are heard where we are, stay (Foton Decks on another network won't pull us away).
+        guard iface.name != boundInterface, state.players.isEmpty else { return }
+        detectedInterface = iface.name
+        restart()
+    }
+
+    static func ipv4(_ text: String) -> UInt32? {
+        let parts = text.split(separator: ".").compactMap { UInt32($0) }
+        guard parts.count == 4, parts.allSatisfy({ $0 < 256 }) else { return nil }
+        return parts.reduce(0) { $0 << 8 | $1 }
     }
 
     // MARK: Packets
@@ -129,7 +190,20 @@ final class DJLinkService {
                 loadMetadata(for: number)
             }
         }
-        if ticks % 4 == 0 { revision &+= 1 }
+        if ticks % 4 == 0 {
+            revision &+= 1
+            var h = Hasher()
+            for p in state.players.values.sorted(by: { $0.number < $1.number }) {
+                h.combine(p.number); h.combine(p.name); h.combine(p.ip); h.combine(p.trackKey)
+                h.combine(p.metadata?.title); h.combine(p.metadata?.structure?.phrases.count)
+                h.combine(p.isMaster); h.combine(p.isPlaying); h.combine(p.isOnAir)
+            }
+            let signature = h.finalize()
+            if signature != trackSignature {
+                trackSignature = signature
+                trackRevision &+= 1
+            }
+        }
     }
 
     // MARK: Metadata
@@ -147,15 +221,25 @@ final class DJLinkService {
         }
         guard key.trackType == 1, !fetching.contains(key), let ip = state.players[key.player]?.ip, !ip.isEmpty,
               now - (failedAt[key] ?? -.infinity) > 10 else { return }
-        // Queries must come from a player number nobody is using.
-        let used = Set(state.players.keys)
-        guard let device = [4, 3, 2, 1, 5, 6].first(where: { !used.contains($0) }) else {
-            message = "Sin número de player libre para pedir metadata (hay 6 players)"
-            return
-        }
+        let players = Set(state.players.keys)
+        // CDJ-2000s only answer a free player number 1–4; with four players on the network, read the media directly.
+        let freeNumber = [4, 3, 2, 1].first { !players.contains($0) }
+        let device = DJLink.requesterNumber(target: key.player, players: players, posing: posesAsPlayer)
+        let media = media
         fetching.insert(key)
         Task.detached {
-            let result = Result { try DBServerClient.fetch(ip: ip, key: key, device: UInt8(device)) }
+            func dbserver() throws -> TrackMetadata {
+                guard let device else { throw DBServerError.notFound }
+                return try DBServerClient.fetch(ip: ip, key: key, device: UInt8(device))
+            }
+            func nfs() throws -> TrackMetadata {
+                try media.metadata(ip: ip, slot: key.slot, rekordboxID: key.rekordboxID)
+            }
+            let readable = PlayerNFS.exportPath(slot: key.slot) != nil
+            let result = Result {
+                if freeNumber == nil, readable { return try (try? nfs()) ?? dbserver() }
+                return try (try? dbserver()) ?? (readable ? nfs() : dbserver())
+            }
             await MainActor.run {
                 self.fetching.remove(key)
                 switch result {
@@ -170,6 +254,7 @@ final class DJLinkService {
             }
         }
     }
+
 
     // MARK: Simulator controls
 

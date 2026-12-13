@@ -34,10 +34,15 @@ struct PatchSidebar: View {
                             Text("\(n + 1)").font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                                 .help("Orden de selección")
                         }
-                        Text("\(f.universe).\(f.address)")
+                        if f.linkedTo != nil {
+                            Image(systemName: "link").font(.caption2).foregroundStyle(Color.accentColor)
+                                .help("Vinculada: copia a otra luminaria")
+                        }
+                        Text(f.isPatched ? "\(f.universe).\(f.address)" + (f.extraPatches.isEmpty ? "" : " +\(f.extraPatches.count)") : "virtual")
                             .font(.caption.monospacedDigit())
-                            .foregroundStyle(conflicts.contains(f.id) ? .red : .secondary)
-                            .help(conflicts.contains(f.id) ? "Direcciones solapadas con otra luminaria" : "Universo.dirección")
+                            .foregroundStyle(conflicts.contains(f.id) ? .red : (f.isPatched ? .secondary : .orange))
+                            .help(conflicts.contains(f.id) ? "Direcciones solapadas con otra luminaria"
+                                  : (f.isPatched ? "Universo.dirección" + (f.extraPatches.isEmpty ? "" : " (+ multipatch)") : "Sin patch: está en el diseño pero no sale por DMX"))
                     }
                     .tag(f.id)
                     .draggable(f.id.uuidString)
@@ -47,7 +52,10 @@ struct PatchSidebar: View {
         }
         .contextMenu(forSelectionType: UUID.self) { _ in
             Button("Seguir marcador activo") { controller.followSelected() }
+            Button("Dejar de seguir") { controller.stopFollowingSelected() }
             Button("Duplicar") { controller.duplicateSelected() }
+            Button("Cambiar tipo, clonar, vincular…") { controller.sideDrawer = .fixtureTools }
+            Button("Quitar del patch (virtual)") { controller.unpatchSelected() }
             Divider()
             Button("Eliminar", role: .destructive) { controller.deleteSelected() }
         }
@@ -161,6 +169,19 @@ struct AddFixturePanel: View {
                         }
                         .buttonStyle(.borderedProminent)
                         .help("El cajón queda abierto para seguir añadiendo")
+                        Button {
+                            controller.addFixtures(profile: profile, modeIndex: modeIndex, count: count, universe: universe,
+                                                   startAddress: autoAddress ? nil : address, namePrefix: profile.name,
+                                                   spacing: spacing, height: height)
+                            controller.sideDrawer = .arrange
+                        } label: {
+                            Label("Añadir y disponer (círculo, arco…)", systemImage: "circle.dashed").frame(maxWidth: .infinity)
+                        }
+                        .help("Las añade seleccionadas y abre Disposición para colocarlas en círculo, arco, línea o grilla")
+                        let footprint = profile.modes[safe: modeIndex]?.channels.count ?? 1
+                        let universes = Int((Double(count * footprint) / 512).rounded(.up))
+                        Text("\(count) × \(footprint) canales = \(count * footprint)" + (universes > 1 ? " · ocupa ~\(universes) universos (pasa al siguiente cuando no cabe)" : ""))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
                     Text("Elige un perfil de la librería").foregroundStyle(.secondary)
@@ -174,8 +195,10 @@ struct AddFixturePanel: View {
 }
 
 /// Stored groups as a button pool. Click selects in stored order, ⇧-click adds.
+/// `large` is the workspace pane: bigger buttons to hit during a show.
 struct GroupPool: View {
     @Environment(ShowController.self) private var controller
+    var large = false
     @State private var renaming: FixtureGroup?
     @State private var newName = ""
 
@@ -184,6 +207,11 @@ struct GroupPool: View {
             HStack {
                 Text("Grupos").font(.caption).foregroundStyle(.secondary)
                 Spacer()
+                if large {
+                    Button("Deseleccionar") { controller.selection = [] }
+                        .buttonStyle(.borderless)
+                        .disabled(controller.selection.isEmpty)
+                }
                 Button { controller.storeGroup() } label: { Image(systemName: "plus") }
                     .buttonStyle(.borderless)
                     .disabled(controller.selection.isEmpty)
@@ -193,20 +221,21 @@ struct GroupPool: View {
                 Text("Selecciona luminarias y pulsa + para guardar un grupo.")
                     .font(.caption2).foregroundStyle(.secondary)
             }
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 4)], spacing: 4) {
+            LazyVGrid(columns: [GridItem(.adaptive(minimum: large ? 110 : 72), spacing: large ? 6 : 4)], spacing: large ? 6 : 4) {
                 ForEach(controller.show.groups) { group in
                     let selected = !group.fixtureIDs.isEmpty && Set(group.fixtureIDs) == controller.selection
                     Button {
                         controller.selectGroup(group.id, additive: NSEvent.modifierFlags.contains(.shift))
                     } label: {
                         VStack(spacing: 1) {
-                            Text(group.name).lineLimit(1)
+                            Text(group.name).lineLimit(large ? 2 : 1).font(large ? .body.weight(.medium) : nil)
                             Text("\(group.fixtureIDs.count)").font(.caption2).foregroundStyle(.secondary)
                         }
-                        .frame(maxWidth: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: large ? 44 : nil)
                     }
                     .buttonStyle(.bordered)
                     .tint(selected ? .accentColor : nil)
+                    .midiMappable(.group((controller.show.groups.firstIndex { $0.id == group.id } ?? 0) + 1))
                     .contextMenu {
                         Button("Renombrar…") {
                             newName = group.name

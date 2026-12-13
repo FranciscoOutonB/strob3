@@ -9,7 +9,6 @@ struct InspectorView: View {
     static let height: CGFloat = 240
 
     var body: some View {
-        let _ = controller.liveRevision
         let selected = controller.selectedFixtures
         Group {
             if let first = selected.first {
@@ -18,15 +17,25 @@ struct InspectorView: View {
                         .frame(width: 190)
                         .padding(12)
                     Divider()
-                    ScrollView(.horizontal) {
-                        FaderBank(first: first)
-                            .padding(12)
+                    VStack(spacing: 0) {
+                        if controller.selectedCellCount > 1 {
+                            CellSelector(count: controller.selectedCellCount)
+                                .padding(.horizontal, 12)
+                                .padding(.top, 8)
+                        }
+                        ScrollView(.horizontal) {
+                            FaderBank(first: first)
+                                .padding(12)
+                        }
                     }
                     .frame(maxWidth: .infinity)
-                    Divider()
-                    Form { PlacementSection(first: first, single: selected.count == 1) }
-                        .formStyle(.grouped)
-                        .frame(width: 330)
+                    // Patch and placement are design work: not in Show mode.
+                    if controller.workMode == .design {
+                        Divider()
+                        Form { PlacementSection(first: first, single: selected.count == 1) }
+                            .formStyle(.grouped)
+                            .frame(width: 330)
+                    }
                 }
             } else {
                 ContentUnavailableView("Sin selección", systemImage: "slider.vertical.3",
@@ -61,7 +70,18 @@ private func programBinding<T>(_ controller: ShowController, _ first: Fixture,
 
 // MARK: - Fader
 
-/// Console-style vertical fader. Dragging is relative, so clicking never makes the value jump.
+/// Fine mode for dragging faders and pads: ⇧ (or ⌥) held while dragging moves 10× less.
+enum FineMode {
+    static let factor = 0.1
+    /// Current drag scale from the keyboard modifiers.
+    static var scale: Double {
+        let flags = NSEvent.modifierFlags
+        return flags.contains(.shift) || flags.contains(.option) ? factor : 1
+    }
+}
+
+/// Console-style vertical fader. Dragging is relative, so clicking never makes the value jump;
+/// ⇧ while dragging is fine (10× more resolution), and can be pressed or released mid-drag.
 struct VerticalFader<Accessory: View>: View {
     let label: String
     @Binding var value: Double // 0…1
@@ -70,7 +90,8 @@ struct VerticalFader<Accessory: View>: View {
     /// Value lives in the programmer (shown highlighted, like a console).
     var programmed = false
     @ViewBuilder var accessory: () -> Accessory
-    @State private var dragStart: Double?
+    /// Last drag translation seen, so each move adds its own (possibly fine) delta.
+    @State private var lastDrag: CGFloat?
 
     private let knobHeight: CGFloat = 14
 
@@ -99,10 +120,12 @@ struct VerticalFader<Accessory: View>: View {
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { g in
-                            if dragStart == nil { dragStart = value }
-                            value = min(max(dragStart! - g.translation.height / travel, 0), 1)
+                            let previous = lastDrag ?? 0
+                            lastDrag = g.translation.height
+                            let delta = (g.translation.height - previous) / travel * FineMode.scale
+                            if delta != 0 { value = min(max(value - delta, 0), 1) }
                         }
-                        .onEnded { _ in dragStart = nil }
+                        .onEnded { _ in lastDrag = nil }
                 )
             }
             Text(label)
@@ -159,6 +182,8 @@ private struct FaderBank: View {
         let colors = Self.colorKinds.filter(mode.has)
         let beam = Self.beamKinds.filter(mode.has)
         let raw = mode.channels.filter { !$0.kind.isContinuous && $0.fineLevel == 0 }
+        let stepped = raw.filter(StepPicker.usesSteps)
+        let plain = raw.filter { !StepPicker.usesSteps($0) }
 
         HStack(alignment: .top, spacing: 10) {
             FaderGroup(title: "Luz") {
@@ -178,17 +203,24 @@ private struct FaderBank: View {
                 FaderGroup(title: "Posición") {
                     angle(.pan, range: first.profile.panRange, get: { $0.state.pan }, set: { $0.pan = $1 })
                     angle(.tilt, range: first.profile.tiltRange, get: { $0.state.tilt }, set: { $0.tilt = $1 })
+                    VStack(spacing: 4) {
+                        SelectionXYPad().frame(width: 150, height: 150)
+                        MirrorToggles(compact: true)
+                    }
                 }
             }
-            if !raw.isEmpty {
+            ForEach(stepped, id: \.name) { channel in
+                FaderGroup(title: channel.name) { stepPicker(channel) }
+            }
+            if !plain.isEmpty {
                 FaderGroup(title: "Canales") {
-                    ForEach(raw, id: \.name) { rawFader($0) }
+                    ForEach(plain, id: \.name) { rawFader($0) }
                 }
             }
         }
     }
 
-    private var programmed: ProgrammerValues { controller.programmer[first.id] }
+    private var programmed: ProgrammerValues { controller.programmerValues(first.id) }
 
     private func level(_ kind: ChannelKind, _ label: String, tint: Color = .accentColor) -> some View {
         let binding = programBinding(controller, first, get: { $0.state[kind] }, set: { $0.values[kind] = $1 })
@@ -215,29 +247,22 @@ private struct FaderBank: View {
                              programmed: programmed.touches(kind))
     }
 
+    private func stepPicker(_ channel: ChannelDefinition) -> some View {
+        let binding = programBinding(controller, first,
+                                     get: { $0.state.raw[channel.name] ?? channel.defaultValue },
+                                     set: { $0.raw[channel.name] = min(max($1, 0), 255) })
+        return StepPicker(channel: channel, dmx: binding, programmed: programmed.raw[channel.name] != nil)
+    }
+
     private func rawFader(_ channel: ChannelDefinition) -> some View {
         let binding = programBinding(controller, first,
                                      get: { Double($0.state.raw[channel.name] ?? channel.defaultValue) / 255 },
                                      set: { $0.raw[channel.name] = Int(($1 * 255).rounded()) })
         let dmx = Int((binding.wrappedValue * 255).rounded())
+        // Channels with steps get buttons (StepPicker); these are plain 0–255.
         return VerticalFader(label: channel.name, value: binding, display: "\(dmx)", tint: .gray,
                              programmed: programmed.raw[channel.name] != nil) {
-            if channel.ranges.isEmpty {
-                Text(" ").font(.caption2)
-            } else {
-                Menu {
-                    ForEach(channel.ranges, id: \.self) { r in
-                        Button("\(r.label) (\(r.start)–\(r.end))") { binding.wrappedValue = Double(r.start) / 255 }
-                    }
-                } label: {
-                    Text(channel.ranges.first { dmx >= $0.start && dmx <= $0.end }?.label ?? "—")
-                        .font(.caption2)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .frame(width: 54)
-                .help("Elegir rango")
-            }
+            Text(" ").font(.caption2)
         }
     }
 
@@ -250,6 +275,8 @@ private struct FaderBank: View {
         case .amber: Color(red: 1, green: 0.65, blue: 0)
         case .uv: .purple
         case .lime: Color(red: 0.7, green: 1, blue: 0.2)
+        case .coolWhite: Color(red: 0.85, green: 0.92, blue: 1)
+        case .warmWhite: Color(red: 1, green: 0.8, blue: 0.55)
         case .cyan: .cyan
         case .magenta: Color(red: 1, green: 0, blue: 1)
         case .yellow: .yellow
@@ -368,7 +395,26 @@ private struct PlacementSection: View {
                 Stepper("Dirección: \(first.address)–\(first.lastAddress)",
                         value: selectedBinding(controller, first, get: \.address, set: { $0.address = $1 }), in: 1...512)
             }
-            Stepper("Universo: \(first.universe)", value: selectedBinding(controller, first, get: \.universe, set: { $0.universe = $1 }), in: 1...32768)
+            if first.isPatched {
+                Stepper("Universo: \(first.universe)", value: selectedBinding(controller, first, get: \.universe, set: { $0.universe = $1 }), in: 1...32768)
+            } else {
+                HStack {
+                    Label("Sin patch (virtual)", systemImage: "circle.dashed").foregroundStyle(.orange)
+                    Spacer()
+                    Button("Patchear") { _ = controller.autoPatchSelection(universe: 1) }
+                }
+            }
+            if single {
+                ForEach(Array(first.extraPatches.enumerated()), id: \.offset) { i, extra in
+                    HStack {
+                        Text("Multipatch: \(extra.universe).\(extra.address)").monospacedDigit()
+                        Spacer()
+                        Button { controller.removeExtraPatch(first.id, at: i) } label: { Image(systemName: "minus.circle") }
+                            .buttonStyle(.borderless)
+                    }
+                }
+                MultipatchAdder(fixture: first)
+            }
             vector("Posición (m)", get: \.position, set: { $0.position = $1 })
             vector("Rotación (°)", get: \.rotation, set: { $0.rotation = $1 })
             HStack {
@@ -403,5 +449,46 @@ private struct PlacementSection: View {
             .textFieldStyle(.roundedBorder)
             .frame(width: 160)
         }
+    }
+}
+
+/// Subfixture selector: which cells of the selected fixtures the faders, color and presets act on.
+struct CellSelector: View {
+    @Environment(ShowController.self) private var controller
+    let count: Int
+
+    var body: some View {
+        let selected = controller.cellSelection
+        HStack(spacing: 4) {
+            Text("Celdas").font(.caption.bold()).foregroundStyle(.secondary)
+            Button("Todas") { controller.selectCells([]) }
+                .tint(selected.isEmpty ? .accentColor : nil)
+                .help("La luminaria completa: lo que ajustes vale para todas sus celdas")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 3) {
+                    ForEach(1...count, id: \.self) { n in
+                        Button("\(n)") {
+                            var cells = selected
+                            if NSEvent.modifierFlags.contains(.command) || NSEvent.modifierFlags.contains(.shift) {
+                                if cells.contains(n) { cells.remove(n) } else { cells.insert(n) }
+                            } else {
+                                cells = [n]
+                            }
+                            controller.selectCells(Array(cells))
+                        }
+                        .tint(selected.contains(n) ? .orange : nil)
+                        .frame(minWidth: 26)
+                    }
+                }
+            }
+            Divider().frame(height: 16)
+            Button("Impares") { controller.selectCells([], odd: true) }
+            Button("Pares") { controller.selectCells([], odd: false) }
+            Button("1ª mitad") { controller.selectCells(Array(1...max(count / 2, 1))) }
+            Button("2ª mitad") { controller.selectCells(Array((count / 2 + 1)...count)) }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .help("Clic: una celda. ⇧ o ⌘ clic: suma o quita celdas. También en la línea de comandos: celda 1 thru 6, celda impares, celda todas")
     }
 }

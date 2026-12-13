@@ -9,7 +9,6 @@ struct ColorPanel: View {
     @State private var hexText = ""
 
     var body: some View {
-        let _ = controller.liveRevision
         let fixtures = controller.selectedFixtures.filter { $0.mode.has(.red) || $0.mode.has(.cyan) }
         Group {
             if let color = controller.selectionColor, let first = fixtures.first {
@@ -20,7 +19,9 @@ struct ColorPanel: View {
                         HueWheel(hue: hsb.h, saturation: hsb.s, brightness: hsb.b) { h, s in
                             apply(RGB(hue: h, saturation: s, brightness: max(hsb.b, 0.05)))
                         }
-                        .frame(width: 150, height: 150)
+                        // Grows with the cell: as big as the column's width and the drawer's height allow.
+                        .aspectRatio(1, contentMode: .fit)
+                        .frame(minWidth: 120, maxWidth: .infinity, minHeight: 120, maxHeight: .infinity)
                         HStack(spacing: 6) {
                             RoundedRectangle(cornerRadius: 4).fill(Color(rgb: color)).frame(width: 26, height: 20)
                                 .overlay(RoundedRectangle(cornerRadius: 4).stroke(.secondary.opacity(0.5)))
@@ -33,8 +34,10 @@ struct ColorPanel: View {
                             .controlSize(.small)
                             .help("En luminarias RGBW la parte común de R, G y B sale por el emisor blanco: más brillo y mejor calidad de luz")
                     }
-                    .frame(width: 190, alignment: .leading)
+                    .frame(minWidth: 190, maxWidth: controller.workMode == .show ? 520 : 320, maxHeight: .infinity, alignment: .topLeading)
                     .padding(10)
+                    // In Show only the wheel and the swatches: the faders are for building looks.
+                    if controller.workMode == .design {
                     Divider()
                     HStack(alignment: .top, spacing: 4) {
                         fader("Brillo", value: hsb.b, tint: .gray) { apply(RGB(hue: hsb.h, saturation: hsb.s, brightness: $0)) }
@@ -49,6 +52,7 @@ struct ColorPanel: View {
                     }
                     .padding(10)
                     .fixedSize(horizontal: true, vertical: false)
+                    }
                     Divider()
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {

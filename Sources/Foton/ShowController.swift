@@ -13,6 +13,17 @@ final class ShowController {
     @ObservationIgnored private var storage = Show()
     private(set) var structureRevision = 0
     private(set) var liveRevision = 0
+    /// Bumped (at `uiRate`) only when the playback mix changes, e.g. during a fade. Phasers alone don't touch it,
+    /// so the faders and color panel stay still while effects run.
+    private(set) var mixRevision = 0
+    /// Views of the whole programmer (cue chips, Clear buttons) catch up with drags here, at `uiRate`.
+    /// It used to be `structureRevision`, which redrew every view that reads `show` while a fader moved.
+    private(set) var programmerViewRevision = 0
+    @ObservationIgnored private var mixChanged = false
+    /// Bumped on every programmer / executor-level change, so the control being dragged follows the mouse
+    /// at once; everything else that reads `show` catches up at `uiRate` (see `fastEdited()`).
+    private(set) var programmerRevision = 0
+    private(set) var levelRevision = 0
     @ObservationIgnored private var liveTicks = 0
 
     var show: Show {
@@ -57,6 +68,28 @@ final class ShowController {
         redoStack.removeAll()
         updateUndoFlags()
     }
+
+    @ObservationIgnored private var pendingLiveEdit = false
+
+    /// For continuous edits (sliders, dragging the target): the output sees the change on the next
+    /// frame, while the views that read `show` refresh at `uiRate` instead of on every mouse event.
+    func liveEdit(_ change: (inout Show) -> Void) {
+        willEdit()
+        change(&storage)
+        pendingLiveEdit = true
+    }
+
+    /// A continuous edit outside the show (programmer, executor level): the views reading `show` are
+    /// refreshed by the engine at `uiRate`, not on every mouse event, so dragging never stalls the engine.
+    private func fastEdited() {
+        pendingFastEdit = true
+    }
+
+    @ObservationIgnored private var pendingFastEdit = false
+    @ObservationIgnored private var lastFastFlush = 0.0
+    /// While a programmer fader or an executor level is dragged, the rest of the UI (patch list, cue bar…)
+    /// catches up this often; the dragged control, the plan and the output follow every frame.
+    static let fastEditFlush = 0.3
 
     private func updateUndoFlags() {
         if canUndo != !undoStack.isEmpty { canUndo = !undoStack.isEmpty }
@@ -105,7 +138,15 @@ final class ShowController {
     @ObservationIgnored private var programmerStorage = Programmer()
     var programmer: Programmer {
         _ = structureRevision
+        _ = programmerViewRevision
         return programmerStorage
+    }
+
+    /// One fixture's programmer values, refreshed on every edit (for the control being dragged).
+    func programmerValues(_ id: UUID) -> ProgrammerValues {
+        _ = structureRevision
+        _ = programmerRevision
+        return programmerStorage[id]
     }
 
     /// One playback per cue list (executor).
@@ -141,10 +182,31 @@ final class ShowController {
 
     var grandMaster = 1.0
     /// Workspace drawers (rows), each split into cells. Remembered between launches.
-    private(set) var layout: [LayoutRow] = ShowController.loadLayout() {
+    /// Each work mode keeps its own (like a console's stored views).
+    private(set) var layout: [LayoutRow] = ShowController.loadLayout(for: ShowController.savedWorkMode) {
         didSet {
-            if let data = try? JSONEncoder().encode(layout) { UserDefaults.standard.set(data, forKey: "layout") }
+            if let data = try? JSONEncoder().encode(layout) { UserDefaults.standard.set(data, forKey: workMode.layoutKey) }
         }
+    }
+
+    /// Diseño shows everything; Show hides the patch list and the side drawer and switches to its own,
+    /// lighter layout, so nothing off to the side redraws while the show runs.
+    private(set) var workMode: WorkMode = ShowController.savedWorkMode
+
+    private static var savedWorkMode: WorkMode {
+        WorkMode(rawValue: UserDefaults.standard.string(forKey: "workMode") ?? "") ?? .design
+    }
+
+    func setWorkMode(_ mode: WorkMode) {
+        guard mode != workMode else { return }
+        workMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "workMode")
+        layout = Self.loadLayout(for: mode)
+        if mode == .show { sideDrawer = nil }
+    }
+
+    func toggleWorkMode() {
+        setWorkMode(workMode == .show ? .design : .show)
     }
 
     /// Keeps the first drawer fixed on top while the rest scroll under it.
@@ -153,12 +215,14 @@ final class ShowController {
     }
 
     static let defaultLayout = [LayoutRow([.plan]), LayoutRow([.faders])]
+    static let defaultShowLayout = [LayoutRow([.executors, .fx], height: 320), LayoutRow([.groups, .plan])]
 
-    private static func loadLayout() -> [LayoutRow] {
-        if let data = UserDefaults.standard.data(forKey: "layout"),
+    private static func loadLayout(for mode: WorkMode) -> [LayoutRow] {
+        if let data = UserDefaults.standard.data(forKey: mode.layoutKey),
            let saved = try? JSONDecoder().decode([LayoutRow].self, from: data) {
             return saved
         }
+        if mode == .show { return defaultShowLayout }
         // Earlier versions: the stage on top and the stacked panels below.
         let panels = (UserDefaults.standard.stringArray(forKey: "openPanels") ?? ["faders"]).compactMap(PaneKind.init)
         return [LayoutRow([.plan])] + panels.map { LayoutRow([$0]) }
@@ -258,7 +322,7 @@ final class ShowController {
     }
 
     func resetLayout() {
-        layout = Self.defaultLayout
+        layout = workMode == .show ? Self.defaultShowLayout : Self.defaultLayout
     }
 
     /// Edits the layout in one change and drops drawers left empty.
@@ -292,10 +356,10 @@ final class ShowController {
     @ObservationIgnored private var lastTick: Double?
 
     /// Show tempo for displays that refresh with the engine (it may follow the DJ's master player).
-    var liveBPM: Double {
-        _ = liveRevision
-        return storage.bpm
-    }
+    var liveBPM: Double { shownBPM }
+    /// `storage.bpm` as views see it: written by the engine only when it changes, so the BPM field and
+    /// labels don't redraw at UI rate.
+    private(set) var shownBPM = 120.0
 
     /// Beat position for a blinking tempo light.
     var beatPhase: Double {
@@ -320,14 +384,19 @@ final class ShowController {
     var defaultFadeTime = 2.0
     /// Last rendered frames, for the DMX monitor.
     private(set) var frames: [Int: [UInt8]] = [:]
+    /// Open DMX monitors; with none, `frames` isn't refreshed (copying every universe at UI rate redraws for nothing).
+    @ObservationIgnored var frameViewers = 0
+    private var wantsFrames: Bool { frameViewers > 0 }
     private(set) var outputError: String?
     var fileURL: URL?
     /// Result of the last command line entry.
     private(set) var commandFeedback: (text: String, isError: Bool)?
     private(set) var commandHistory: [String] = []
 
-    @ObservationIgnored private let output = DMXOutput()
-    @ObservationIgnored private let outputQueue = DispatchQueue(label: "foton.dmx-output")
+    /// DMX goes out from its own thread at a fixed rate; the engine only hands it the latest frame.
+    @ObservationIgnored private let pump = OutputPump()
+    /// Computes every frame on its own thread from what the main thread last published.
+    @ObservationIgnored private lazy var engine = LightEngine(pump: pump, startTime: startTime)
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private let startTime = Date()
 
@@ -340,11 +409,19 @@ final class ShowController {
 
     /// OSC / MIDI / Companion control.
     @ObservationIgnored let remote = RemoteControl()
+    /// Xbox / extended gamepad on the XY pads and the calibration.
+    let gamepad = GamepadInput()
     /// Timecode out (ArtTimeCode, MTC, LTC) and MIDI clock.
     @ObservationIgnored let sync = SyncService()
+    @ObservationIgnored let abletonLink = AbletonLinkService()
+    @ObservationIgnored private var linkTempo = LinkTempoSync()
+    /// When the DJ Link master last set the beat (while it drives, Link only gets the tempo).
+    @ObservationIgnored private var lastMasterBeat = -Double.infinity
 
     /// Strobe, blinder and chase on top of everything.
     var liveFX = LiveFX()
+    /// Groups the live FX act on (empty = every fixture).
+    var fxGroups: Set<UUID> = []
     /// Executors held at full by their Flash button, and the one soloed by Swap.
     var flashing: Set<UUID> = []
     var swapping: UUID?
@@ -353,6 +430,26 @@ final class ShowController {
     /// Executors a Flash started from off (released again when the button is let go).
     @ObservationIgnored var flashStarted: Set<UUID> = []
     @ObservationIgnored private var dropUntilBeat = -1.0
+    // Audio reactive
+    @ObservationIgnored let audioInput = AudioInput()
+    @ObservationIgnored private var audioReactor = AudioReactor()
+    @ObservationIgnored private var audioBlinder = false
+    @ObservationIgnored private var audioStrobe = false
+    private(set) var audioSource = AudioSource(rawValue: UserDefaults.standard.string(forKey: "audioSource") ?? "") ?? .djlink {
+        didSet { UserDefaults.standard.set(audioSource.rawValue, forKey: "audioSource") }
+    }
+    private(set) var audioInputDevice = UserDefaults.standard.string(forKey: "audioInputDevice") {
+        didSet { UserDefaults.standard.set(audioInputDevice, forKey: "audioInputDevice") }
+    }
+    private(set) var audioInputError: String?
+    /// Read the waveform this far ahead of the playhead, to make up for output latency.
+    var audioLookaheadMs = UserDefaults.standard.object(forKey: "audioLookahead") as? Double ?? 40 {
+        didSet { UserDefaults.standard.set(audioLookaheadMs, forKey: "audioLookahead") }
+    }
+    /// Live analysis for the meters (refreshed at UI rate).
+    private(set) var liveBands = AudioBands()
+    private(set) var liveHits: Set<AudioBand> = []
+    private(set) var liveLinkValues: [UUID: Double] = [:]
     @ObservationIgnored private var buildUp: BeatDivision?
     @ObservationIgnored private var lastBlockKind: PhraseKind?
     @ObservationIgnored private var timecodeMs: Int?
@@ -381,12 +478,61 @@ final class ShowController {
         let broadcast = iface?.broadcast ?? (settings.host.hasSuffix(".255") ? settings.host : "255.255.255.255")
         discovering = true
         Task.detached {
-            let found = ArtNetPoll.discover(interface: settings.interface, broadcast: broadcast, timeout: 2)
+            // With "Automática" the poll goes out of every interface, not just the main one.
+            let found = settings.interface == nil
+                ? ArtNetPoll.discoverEverywhere(timeout: 2)
+                : ArtNetPoll.discover(interface: settings.interface, broadcast: broadcast, timeout: 2)
             await MainActor.run {
                 self.nodes = found
                 self.discovering = false
             }
         }
+    }
+
+    // MARK: Output presets (app-wide, not per show)
+
+    private(set) var outputPresets: [OutputPreset] = {
+        guard let data = UserDefaults.standard.data(forKey: "outputPresets"),
+              let saved = try? JSONDecoder().decode([OutputPreset].self, from: data) else { return [] }
+        return saved
+    }() {
+        didSet { UserDefaults.standard.set(try? JSONEncoder().encode(outputPresets), forKey: "outputPresets") }
+    }
+
+    /// The saved setup that matches the current output exactly, if any.
+    var currentOutputPreset: OutputPreset? {
+        let current = show.output
+        return outputPresets.first { $0.settings == current }
+    }
+
+    func saveOutputPreset(named name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return }
+        if let i = outputPresets.firstIndex(where: { $0.name == trimmed }) {
+            outputPresets[i].settings = show.output
+        } else {
+            outputPresets.append(OutputPreset(name: trimmed, settings: show.output))
+        }
+    }
+
+    func applyOutputPreset(_ id: UUID) {
+        guard let preset = outputPresets.first(where: { $0.id == id }) else { return }
+        show.output = preset.settings
+        nodes = []
+    }
+
+    func updateOutputPreset(_ id: UUID) {
+        guard let i = outputPresets.firstIndex(where: { $0.id == id }) else { return }
+        outputPresets[i].settings = show.output
+    }
+
+    func renameOutputPreset(_ id: UUID, to name: String) {
+        guard let i = outputPresets.firstIndex(where: { $0.id == id }), !name.isEmpty else { return }
+        outputPresets[i].name = name
+    }
+
+    func deleteOutputPreset(_ id: UUID) {
+        outputPresets.removeAll { $0.id == id }
     }
 
     /// Sends `universe` to a specific IP (empty host removes the route).
@@ -402,9 +548,20 @@ final class ShowController {
     }
 
     init() {
-        timer = Timer.scheduledTimer(withTimeInterval: 1 / Self.frameRate, repeats: true) { [weak self] _ in
+        // Common modes: the engine keeps running while a slider or the plan is being dragged.
+        let uiTimer = Timer(timeInterval: 1 / Self.frameRate, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.tick() }
         }
+        uiTimer.tolerance = 0.002
+        RunLoop.main.add(uiTimer, forMode: .common)
+        timer = uiTimer
+        pump.onError = { [weak self] error in
+            DispatchQueue.main.async { if self?.outputError != error { self?.outputError = error } }
+        }
+        pump.start(rate: Self.frameRate)
+        engine.start(rate: Self.frameRate)
+        designServer.controller = self
+        designServer.start()
         autosaveTimer = Timer.scheduledTimer(withTimeInterval: Self.autosaveInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.autosave() }
         }
@@ -447,6 +604,7 @@ final class ShowController {
         var moved = false
         clock.advance(by: min(max(time - (lastTick ?? time), 0), 0.25), speed: speedMaster, bpm: storage.bpm)
         lastTick = time
+        syncAbletonLink(time: time)
 
         if let mf = markerFade {
             let x = mf.fade > 0 ? min(max((time - mf.start - mf.delay) / mf.fade, 0), 1) : (time - mf.start >= mf.delay ? 1 : 0)
@@ -466,27 +624,20 @@ final class ShowController {
         if storage.markers.contains(where: { $0.spatial.effect != .none }) { moved = true }
 
         runTimeEngine(uiFrame: liveTicks % 4 == 0)
-        var mixing = Array(playbacks.values)
-        if !flashing.isEmpty || swapping != nil {
-            for i in mixing.indices {
-                if flashing.contains(mixing[i].listID) { mixing[i].level = 1 }
-                if let solo = swapping, solo != mixing[i].listID { mixing[i].level = 0 }
-            }
+        let audio = runAudio(time: time, uiFrame: liveTicks % 2 == 0)
+        let mixing = LiveMix.playbacks(Array(playbacks.values), audio: audio, flashing: flashing, swapping: swapping)
+        let phasers = LiveMix.phasers(storage.phasers, audio: audio)
+        // The frame itself is computed by the engine thread; this hands it the state as of now.
+        engine.publish(engineInput(time: time, playbacks: mixing, phasers: phasers, audio: audio))
+        let result = engine.latest
+        let composed = result.composed
+        if result.mixed != mixedFixtures {
+            mixedFixtures = result.mixed
+            mixChanged = true
         }
-        mixedFixtures = Mixer.mix(storage.fixtures, playbacks: mixing, time: time)
-        let previous = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
-        var composed = Composer.compose(base: mixedFixtures, programmer: programmerStorage, presets: storage.presetPool,
-                                        phasers: storage.phasers, markers: markerPositions, time: clock.seconds, beats: clock.beats,
-                                        previous: previous)
-        if highlight {
-            for i in composed.indices where selection.contains(composed[i].id) {
-                composed[i].state = Self.openWhite(composed[i], from: composed[i].state)
-            }
-        }
-        applyLiveFX(&composed)
         moved = composed != outputFixtures || moved
         outputFixtures = composed
-        let rendered = DMXRenderer.render(composed, grandMaster: grandMaster, blackout: blackout)
+        let rendered = result.frames
         sync.update(ms: timecodeMs, running: timecodeRunning, rate: storage.showlist.rate,
                     beats: clock.beats, bpm: storage.bpm, output: storage.output)
 
@@ -504,15 +655,21 @@ final class ShowController {
         } else if (moved || !fading.isEmpty) && (uiFrame || edited) {
             liveRevision &+= 1
         }
-        if uiFrame { frames = rendered }
-        let settings = storage.output
-        let output = output
-        outputQueue.async { [weak self] in
-            output.send(frames: rendered, settings: settings)
-            let error = output.lastError
-            DispatchQueue.main.async {
-                if self?.outputError != error { self?.outputError = error }
-            }
+        if uiFrame && storage.bpm != shownBPM { shownBPM = storage.bpm }
+        if uiFrame && mixChanged {
+            mixChanged = false
+            mixRevision &+= 1
+        }
+        if uiFrame && wantsFrames && frames != rendered { frames = rendered }
+        if pendingLiveEdit && uiFrame {
+            pendingLiveEdit = false
+            pendingFastEdit = false
+            lastFastFlush = time
+            structureRevision &+= 1
+        } else if pendingFastEdit && time - lastFastFlush >= Self.fastEditFlush {
+            pendingFastEdit = false
+            lastFastFlush = time
+            programmerViewRevision &+= 1
         }
     }
 
@@ -520,6 +677,7 @@ final class ShowController {
 
     /// The player that drives timecode and triggers.
     var timeSourcePlayer: DJPlayer? {
+        _ = djlink.trackRevision
         let players = djlink.state.players
         switch storage.showlist.source {
         case .master: return players.values.first { $0.isMaster } ?? players.values.first { $0.isPlaying && $0.isOnAir }
@@ -589,26 +747,120 @@ final class ShowController {
         lastBlockKind = block?.kind
     }
 
-    /// Held presets, then strobe / blinder / chase (manual or automatic).
-    private func applyLiveFX(_ fixtures: inout [Fixture]) {
-        if !flashPresets.isEmpty {
-            let index = Dictionary(fixtures.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { a, _ in a })
-            let pool = storage.presetPool
-            for id in flashPresets {
-                for (fixtureID, values) in pool[id]?.values ?? [:] {
-                    guard let i = index[fixtureID] else { continue }
-                    fixtures[i].state = values.applied(to: fixtures[i].state)
-                }
-            }
-        }
-        var fx = liveFX
-        if fx.strobe == nil { fx.strobe = buildUp }
-        if clock.beats < dropUntilBeat { fx.blinder = true }
-        guard fx.isActive else { return }
-        fx.apply(to: &fixtures, beats: clock.beats) { Self.openWhite($0, from: $0.state) }
+    /// Snapshot of everything the engine needs for its next frames.
+    private func engineInput(time: Double, playbacks: [Playback], phasers: [Phaser],
+                             audio: AudioReactor.Output?) -> EngineInput {
+        let speed = speedMaster
+        let fx = LiveMix.effects(liveFX, buildUp: buildUp, audioStrobe: audioStrobe,
+                                 blinder: clock.beats < dropUntilBeat || audioBlinder)
+        let pool = storage.presetPool
+        var input = EngineInput()
+        input.refTime = time
+        input.seconds = clock.seconds
+        input.beats = clock.beats
+        input.secondsRate = speed
+        input.beatsRate = speed * storage.bpm / 60
+        input.fixtures = storage.fixtures
+        input.playbacks = playbacks
+        input.programmer = programmerStorage
+        input.presets = pool
+        input.phasers = phasers
+        input.follows = storage.follows
+        input.patterns = storage.patterns
+        input.markers = storage.markers
+        input.audio = audio
+        input.highlight = highlight ? selection : []
+        input.flashValues = LiveMix.flashValues(flashPresets, pool: pool)
+        input.liveFX = scoped(fx)
+        input.grandMaster = grandMaster * (audio?.master ?? 1)
+        input.blackout = blackout
+        input.output = storage.output
+        return input
     }
 
+    // MARK: Audio reactive
+
+    /// Where the music analysis comes from.
+    enum AudioSource: String, CaseIterable {
+        case djlink = "DJ Link (waveform)"
+        case input = "Entrada de audio"
+        case osc = "R3NE Bands (OSC)"
+    }
+
+    /// Bands from the time-source player's waveform (slightly ahead of the playhead), the audio input,
+    /// or the R3NE Bands plugin over OSC.
+    private func runAudio(time: Double, uiFrame: Bool) -> AudioReactor.Output? {
+        let links = storage.audioLinks
+        let bands: AudioBands
+        var externalKick: Bool?
+        switch audioSource {
+        case .djlink:
+            if let player = timeSourcePlayer, player.isPlaying, let wave = player.metadata?.colorWaveform,
+               let position = player.positionMs(at: djlink.now) {
+                bands = AudioBands.fromWaveform(wave, atMs: Double(position) + audioLookaheadMs)
+            } else {
+                bands = AudioBands()
+            }
+        case .input:
+            bands = audioInput.bands
+        case .osc:
+            (bands, externalKick) = remote.oscBands.read()
+        }
+        let out = audioReactor.step(bands: bands, links: links, groups: storage.groups, time: time,
+                                    externalKick: externalKick)
+        audioBlinder = out.blinder
+        audioStrobe = out.strobe
+        for list in out.go { go(list: list) }
+        if uiFrame {
+            liveBands = bands
+            liveHits = audioReactor.hits
+            liveLinkValues = out.linkValues
+        }
+        return links.isEmpty ? nil : out
+    }
+
+    /// Dimmer multipliers from audio links, on whole fixtures or single cells.
+    nonisolated static func applyAudioDimmers(_ out: AudioReactor.Output, to fixtures: inout [Fixture]) {
+        out.applyDimmers(to: &fixtures)
+    }
+
+    func setAudioSource(_ source: AudioSource) {
+        audioSource = source
+        if source == .input { audioInput.start(deviceUID: audioInputDevice) } else { audioInput.stop() }
+        audioInputError = audioInput.error
+    }
+
+    func setAudioInputDevice(_ uid: String?) {
+        audioInputDevice = uid
+        if audioSource == .input { setAudioSource(.input) }
+    }
+
+    func addAudioLink(_ link: AudioLink) { show.audioLinks.append(link) }
+
+    func updateAudioLink(_ id: UUID, _ change: (inout AudioLink) -> Void) {
+        guard let i = show.audioLinks.firstIndex(where: { $0.id == id }) else { return }
+        change(&show.audioLinks[i])
+    }
+
+    func deleteAudioLink(_ id: UUID) { show.audioLinks.removeAll { $0.id == id } }
+
     /// Incoming MIDI clock: follows its tempo and beat when enabled.
+    /// Shares tempo and phase with the Ableton Link session. A local tempo change goes to the session;
+    /// otherwise the show follows it. The beat phase follows Link unless the DJ Link master drives it.
+    private func syncAbletonLink(time: Double) {
+        guard let link = abletonLink.sample() else {
+            linkTempo.reset()
+            return
+        }
+        switch linkTempo.step(showBPM: storage.bpm, linkBPM: link.bpm, hasPeers: abletonLink.peers > 0) {
+        case .adopt(let bpm): storage.bpm = bpm
+        case .push(let bpm): abletonLink.setTempo(bpm)
+        case .none: break
+        }
+        guard abletonLink.peers > 0, time - lastMasterBeat > 2 else { return }
+        clock.lock(toBeat: link.beat, quantum: 4)
+    }
+
     func midiClock(bpm: Double?, beat: Bool, running: Bool) {
         sync.clockIncoming(bpm: running ? bpm ?? sync.incomingClockBPM : nil)
         guard sync.midiClockIn, running else { return }
@@ -629,7 +881,17 @@ final class ShowController {
         case .strobe: return liveFX.strobe != nil
         case .blinder: return liveFX.blinder
         case .chase: return liveFX.chase != nil
-        case .back, .off, .clear, .master, .execLevel, .execOff: return false
+        case .pulse: return liveFX.pulse != nil
+        case .sparkle: return liveFX.sparkle != nil
+        case .kill: return liveFX.kill
+        case .colorFlash(let c): return liveFX.colorFlash == c
+        case .preset(let f, let n):
+            guard let group = FeatureGroup(number: f) else { return false }
+            let pool = storage.presets(for: group)
+            guard pool.indices.contains(n - 1) else { return false }
+            let id = pool[n - 1].id
+            return programmer.entries.values.contains { $0.presets[group] == id }
+        case .back, .off, .clear, .master, .execLevel, .execOff, .execBack, .group, .speed: return false
         }
     }
 
@@ -737,22 +999,205 @@ final class ShowController {
         let footprint = profile.modes[modeIndex].channels.count
         let startX = -Double(count - 1) * spacing / 2
         let existing = show.fixtures.filter { $0.profile.id == profile.id }.count
-        var nextAddress = startAddress
+        // Automatic: forward only, spilling into the next universes. Manual start: consecutive from there, also spilling over.
+        let slots: [(universe: Int, address: Int)]
+        if let startAddress {
+            var u = universe, a = startAddress
+            slots = (0..<count).map { _ in
+                if a + footprint - 1 > 512 { u += 1; a = 1 }
+                defer { a += footprint }
+                return (u, a)
+            }
+        } else {
+            slots = show.forwardPatch(footprints: [Int](repeating: footprint, count: count), from: universe)
+        }
         for n in 0..<count {
-            guard let address = nextAddress ?? show.nextFreeAddress(universe: universe, footprint: footprint) else { break }
+            let slot = slots[n]
             var f = Fixture(name: "\(namePrefix) \(existing + n + 1)", profile: profile, modeIndex: modeIndex,
-                            universe: universe, address: address,
+                            universe: slot.universe, address: slot.address,
                             position: Vec3(startX + Double(n) * spacing, height, 0))
             f.number = show.nextFixtureNumber
             if height < 0.5 { f.rotation = Vec3(0, 0, 180) } // on the floor, beam up
             show.fixtures.append(f)
             added.append(f.id)
-            nextAddress = startAddress != nil ? address + footprint : nil
         }
         if !show.library.contains(where: { $0.id == profile.id }), !BuiltInLibrary.profiles.contains(profile) {
             show.library.append(profile)
         }
         select(added)
+    }
+
+    /// Adds a drawn LED strip (one fixture per universe it spans; several get a group) and selects it. One undo step.
+    func addStrip(_ spec: LEDStripSpec) {
+        var s = show
+        let fixtures = LEDStrip.make(spec, firstNumber: s.nextFixtureNumber)
+        s.fixtures += fixtures
+        if fixtures.count > 1 {
+            s.groups.append(FixtureGroup(name: spec.name, fixtureIDs: fixtures.map(\.id)))
+        }
+        show = s
+        select(fixtures.map(\.id))
+    }
+
+    /// Next free start for a new strip: after the last address used in `universe`, or the next universe that has room.
+    func nextStripPatch(universe: Int, type: LEDPixelType) -> (universe: Int, address: Int) {
+        var u = max(universe, 1)
+        while true {
+            let next = (show.fixtures.filter { $0.universe == u }.map(\.lastAddress).max() ?? 0) + 1
+            if next + type.channelsPerPixel - 1 <= 512 { return (u, next) }
+            u += 1
+        }
+    }
+
+    /// "Tira N" with the first free N.
+    var nextStripName: String {
+        let names = Set(show.fixtures.map(\.name) + show.groups.map(\.name))
+        var n = 1
+        while names.contains("Tira \(n)") || names.contains("Tira \(n).1") { n += 1 }
+        return "Tira \(n)"
+    }
+
+    // MARK: - Fixture type, clone, virtual patch, links
+
+    @discardableResult
+    func cloneFixtures(from sources: [UUID], to destinations: [UUID], options: CloneOptions) -> Int {
+        var s = show
+        let changed = s.clone(from: sources, to: destinations, options: options)
+        show = s
+        return changed
+    }
+
+    func replaceType(of ids: [UUID], profile: FixtureProfile, modeIndex: Int, repatch: Bool) {
+        var s = show
+        s.replaceType(ids, profile: profile, modeIndex: modeIndex, repatch: repatch)
+        show = s
+    }
+
+    /// Takes the selection out of the DMX patch: it stays in the design and the programming.
+    func unpatchSelected() {
+        updateSelected { f in
+            f.universe = 0
+            f.address = 0
+        }
+    }
+
+    func addExtraPatch(_ id: UUID, universe: Int, address: Int) {
+        update(id) { $0.extraPatches.append(PatchAddress(universe: universe, address: address)) }
+    }
+
+    func removeExtraPatch(_ id: UUID, at index: Int) {
+        update(id) { f in if f.extraPatches.indices.contains(index) { f.extraPatches.remove(at: index) } }
+    }
+
+    /// Links each selected fixture, in order, to a leader (repeating the leaders if there are fewer).
+    func linkSelected(to leaders: [UUID]) {
+        guard !leaders.isEmpty else { return }
+        let order = selectionOrder.filter { !leaders.contains($0) }
+        for (n, id) in order.enumerated() {
+            update(id) { $0.linkedTo = leaders[n % leaders.count] }
+        }
+    }
+
+    func unlinkSelected() {
+        updateSelected { $0.linkedTo = nil }
+    }
+
+    // MARK: - Venue and layout
+
+    func updateVenue(_ change: (inout Venue) -> Void) {
+        var v = show.venue
+        change(&v)
+        show.venue = v
+        if let stage = v.stage {
+            show.stageWidth = stage.width
+            show.stageDepth = stage.depth
+        }
+    }
+
+    func updateArea(_ id: UUID, _ change: (inout VenueArea) -> Void) {
+        updateVenue { v in
+            guard let i = v.areas.firstIndex(where: { $0.id == id }) else { return }
+            change(&v.areas[i])
+        }
+    }
+
+    /// Lays the selection out (in selection order) as a circle, arc, line or grid. Pitch and roll
+    /// (how each fixture is mounted) are kept; position and yaw come from the layout.
+    func arrangeSelected(_ layout: ArrayLayout) {
+        let ids = selectionOrder
+        let placements = layout.placements(count: ids.count)
+        var fixtures = show.fixtures
+        for (id, placement) in zip(ids, placements) {
+            guard let i = fixtures.firstIndex(where: { $0.id == id }) else { continue }
+            fixtures[i].position = placement.position
+            fixtures[i].rotation.y = placement.yaw
+        }
+        show.fixtures = fixtures
+    }
+
+    /// Turns the selection by `degrees` around the vertical axis: each fixture in place, or the whole
+    /// selection around its centre (positions and yaw) when `asGroup`.
+    func rotateSelected(by degrees: Double, asGroup: Bool) {
+        let selected = show.fixtures.filter { selection.contains($0.id) }
+        guard !selected.isEmpty else { return }
+        let cx = selected.map(\.position.x).reduce(0, +) / Double(selected.count)
+        let cz = selected.map(\.position.z).reduce(0, +) / Double(selected.count)
+        let r = degrees * .pi / 180
+        updateSelected { f in
+            f.rotation.y = ArrayLayout.normalize(f.rotation.y - degrees)
+            guard asGroup else { return }
+            let dx = f.position.x - cx, dz = f.position.z - cz
+            f.position.x = cx + dx * cos(r) - dz * sin(r)
+            f.position.z = cz + dx * sin(r) + dz * cos(r)
+        }
+    }
+
+    enum PlanAxis { case x, z, height }
+
+    /// Same X, Z or height for the whole selection (their average).
+    func alignSelected(_ axis: PlanAxis) {
+        let selected = show.fixtures.filter { selection.contains($0.id) }
+        guard selected.count > 1 else { return }
+        let value = selected.map { Self.coordinate($0.position, axis) }.reduce(0, +) / Double(selected.count)
+        updateSelected { Self.setCoordinate(&$0.position, axis, value) }
+    }
+
+    /// Even spacing along X or Z between the two outermost fixtures, keeping their order.
+    func distributeSelected(_ axis: PlanAxis) {
+        let selected = show.fixtures.filter { selection.contains($0.id) }
+            .sorted { Self.coordinate($0.position, axis) < Self.coordinate($1.position, axis) }
+        guard selected.count > 2, let first = selected.first, let last = selected.last else { return }
+        let a = Self.coordinate(first.position, axis), b = Self.coordinate(last.position, axis)
+        let step = (b - a) / Double(selected.count - 1)
+        let targets = Dictionary(uniqueKeysWithValues: selected.enumerated().map { ($1.id, a + step * Double($0)) })
+        updateSelected { f in if let t = targets[f.id] { Self.setCoordinate(&f.position, axis, t) } }
+    }
+
+    /// Mirrors the selection left↔right (X) or front↔back (Z) around its centre, yaw included.
+    func mirrorSelected(_ axis: PlanAxis) {
+        let selected = show.fixtures.filter { selection.contains($0.id) }
+        guard !selected.isEmpty, axis != .height else { return }
+        let c = selected.map { Self.coordinate($0.position, axis) }.reduce(0, +) / Double(selected.count)
+        updateSelected { f in
+            Self.setCoordinate(&f.position, axis, 2 * c - Self.coordinate(f.position, axis))
+            f.rotation.y = ArrayLayout.normalize(axis == .x ? -f.rotation.y : 180 - f.rotation.y)
+        }
+    }
+
+    private static func coordinate(_ p: Vec3, _ axis: PlanAxis) -> Double {
+        switch axis {
+        case .x: p.x
+        case .z: p.z
+        case .height: p.y
+        }
+    }
+
+    private static func setCoordinate(_ p: inout Vec3, _ axis: PlanAxis, _ value: Double) {
+        switch axis {
+        case .x: p.x = value
+        case .z: p.z = value
+        case .height: p.y = value
+        }
     }
 
     func deleteSelected() {
@@ -786,13 +1231,16 @@ final class ShowController {
 
     /// Packs the selection (in selection order) into the first free block of `universe`.
     @discardableResult
+    /// Patches the selection in order from `universe`, forward only, spilling into the next universes.
     func autoPatchSelection(universe: Int) -> Bool {
-        let ids = selectionOrder
-        let footprint = selectedFixtures.reduce(0) { $0 + $1.footprint }
+        let fixtures = selectedFixtures
+        guard !fixtures.isEmpty else { return false }
         var probe = storage
         probe.fixtures.removeAll { selection.contains($0.id) }
-        guard let start = probe.nextFreeAddress(universe: universe, footprint: footprint) else { return false }
-        patchSequentially(ids, universe: universe, from: start)
+        let slots = probe.forwardPatch(footprints: fixtures.map(\.footprint), from: universe)
+        var moves: [UUID: (universe: Int, address: Int)] = [:]
+        for (f, slot) in zip(fixtures, slots) { moves[f.id] = slot }
+        repatch(moves)
         return true
     }
 
@@ -818,10 +1266,73 @@ final class ShowController {
         willEdit(affectsShow: false)
         for f in storage.fixtures where selection.contains(f.id) {
             var values = programmerStorage[f.id]
+            let before = values
             change(&values, f)
+            if !cellSelection.isEmpty { Self.moveToCells(&values, from: before, fixture: f, cells: cellSelection) }
             programmerStorage[f.id] = values
         }
-        structureRevision &+= 1
+        programmerRevision &+= 1
+        fastEdited()
+    }
+
+    /// Remote selection by touch: alone, or toggled in / out of the selection.
+    func remoteSelect(_ id: UUID, add: Bool) {
+        guard storage.fixtures.contains(where: { $0.id == id }) else { return }
+        if add, selection.contains(id) {
+            selection.remove(id)
+        } else {
+            select([id], add: add)
+        }
+    }
+
+    func remoteSelectNone() {
+        select([])
+    }
+
+    /// One fixture's intensity in the programmer, leaving the selection alone (iPad remote fixture faders).
+    func setIntensity(of id: UUID, _ value: Double) {
+        guard storage.fixtures.contains(where: { $0.id == id }) else { return }
+        willEdit(affectsShow: false)
+        programmerStorage[id].values[.intensity] = min(max(value, 0), 1)
+        programmerRevision &+= 1
+        fastEdited()
+    }
+
+    /// Subfixtures the faders, color and presets act on (empty = the whole fixture).
+    var cellSelection: Set<Int> = []
+
+    /// Most cells among the selected fixtures (0 = none have subfixtures).
+    var selectedCellCount: Int {
+        selectedFixtures.map(\.mode.cellCount).max() ?? 0
+    }
+
+    func selectCells(_ cells: [Int], odd: Bool? = nil) {
+        let count = selectedCellCount
+        if let odd {
+            cellSelection = Set((1...max(count, 1)).filter { $0 % 2 == (odd ? 1 : 0) })
+        } else {
+            cellSelection = Set(cells.filter { $0 >= 1 })
+        }
+    }
+
+    /// What an edit changed on the whole fixture goes to the selected cells instead, for the functions the fixture has per cell.
+    static func moveToCells(_ values: inout ProgrammerValues, from before: ProgrammerValues, fixture f: Fixture, cells: Set<Int>) {
+        let perCell = f.mode.cellKinds
+        let count = f.mode.cellCount
+        let targets = cells.filter { $0 <= count }
+        guard !perCell.isEmpty, !targets.isEmpty else { return }
+        for (kind, value) in values.values where perCell.contains(kind) && before.values[kind] != value {
+            values.values[kind] = before.values[kind]
+            for n in targets { values.cells[n, default: CellValues()].values[kind] = value }
+        }
+        if perCell.contains(.tilt), values.tilt != before.tilt, let tilt = values.tilt {
+            values.tilt = before.tilt
+            for n in targets { values.cells[n, default: CellValues()].tilt = tilt }
+        }
+        if perCell.contains(.pan), values.pan != before.pan, let pan = values.pan {
+            values.pan = before.pan
+            for n in targets { values.cells[n, default: CellValues()].pan = pan }
+        }
     }
 
     func clearProgrammer() {
@@ -833,12 +1344,21 @@ final class ShowController {
     /// Playback + programmer for one fixture, with live pan/tilt while it follows a marker.
     func programmedFixture(_ id: UUID) -> Fixture? {
         _ = structureRevision
+        _ = programmerRevision
+        _ = mixRevision
         guard let base = storage.fixtures.first(where: { $0.id == id }) else { return nil }
         let mixed = mixedFixtures.first { $0.id == id } ?? base
         var f = programmerStorage.applied(to: mixed, presets: storage.presetPool)
         if f.followsTarget, let live = outputFixtures.first(where: { $0.id == id }) {
+            _ = liveRevision
             f.state.pan = live.state.pan
             f.state.tilt = live.state.tilt
+        }
+        // With cells selected, the faders show the first selected cell.
+        if let n = cellSelection.min(), n <= f.mode.cellCount, let cell = f.state.cells[n] {
+            for (kind, value) in cell.values { f.state.values[kind] = value }
+            if let tilt = cell.tilt { f.state.tilt = tilt }
+            if let pan = cell.pan { f.state.pan = pan }
         }
         return f
     }
@@ -891,27 +1411,13 @@ final class ShowController {
     var highlight = false
 
     /// Full, white, shutter open, no gobo/color wheel/prism: the "find this fixture" look.
-    static func openWhite(_ f: Fixture, from state: FixtureState) -> FixtureState {
-        var s = state
-        s[.intensity] = 1
-        for kind in [ChannelKind.red, .green, .blue, .white] where f.mode.has(kind) { s[kind] = 1 }
-        for kind in [ChannelKind.cyan, .magenta, .yellow, .amber, .uv, .lime] where f.mode.has(kind) { s[kind] = 0 }
-        for channel in f.mode.channels where channel.fineLevel == 0 {
-            switch channel.kind {
-            case .shutter: s.raw[channel.name] = openShutterValue(channel)
-            case .gobo, .colorWheel, .prism: s.raw[channel.name] = channel.ranges.first?.start ?? 0
-            default: break
-            }
-        }
-        return s
+    nonisolated static func openWhite(_ f: Fixture, from state: FixtureState) -> FixtureState {
+        LiveLook.openWhite(f, from: state)
     }
 
     /// The start of a range labelled open, otherwise the channel default.
-    static func openShutterValue(_ channel: ChannelDefinition) -> Int {
-        if let open = channel.ranges.first(where: { $0.label.lowercased().contains("abierto") || $0.label.lowercased() == "open" }) {
-            return open.start
-        }
-        return channel.defaultValue
+    nonisolated static func openShutterValue(_ channel: ChannelDefinition) -> Int {
+        LiveLook.openShutterValue(channel)
     }
 
     /// Puts the selection at full, white, open and home position into the programmer.
@@ -997,6 +1503,12 @@ final class ShowController {
         }
     }
 
+    /// Whether any selected head follows a marker right now (from the programmer or a cue).
+    var selectionFollows: Bool {
+        _ = structureRevision
+        return selection.contains { programmedFixture($0)?.followsTarget == true }
+    }
+
     func stopFollowingSelected() {
         program { p, f in
             guard f.profile.isMovingHead, let current = self.programmedFixture(f.id) else { return }
@@ -1006,11 +1518,152 @@ final class ShowController {
         }
     }
 
+    /// Symmetric programming: the pad, the gamepad, Home and double click move the left half of the
+    /// selection as a mirror image of the right half (see `Symmetry`).
+    var mirrorPan = UserDefaults.standard.bool(forKey: "mirrorPan") {
+        didSet { UserDefaults.standard.set(mirrorPan, forKey: "mirrorPan") }
+    }
+    var mirrorTilt = UserDefaults.standard.bool(forKey: "mirrorTilt") {
+        didSet { UserDefaults.standard.set(mirrorTilt, forKey: "mirrorTilt") }
+    }
+
+    /// Selected heads that get mirrored moves right now.
+    var mirroredSelection: Set<UUID> {
+        guard mirrorPan || mirrorTilt else { return [] }
+        return Symmetry.mirroredSide(selectedFixtures.filter(\.profile.isMovingHead))
+    }
+
+    /// Moves the selected heads by a pan/tilt delta in degrees, keeping their spread (XY pad). Stops following.
+    func nudgeSelected(pan dp: Double, tilt dt: Double) {
+        let mirrored = mirroredSelection
+        program { p, f in
+            guard f.profile.isMovingHead, let current = self.programmedFixture(f.id) else { return }
+            let d = Symmetry.apply(pan: dp, tilt: dt, mirrored: mirrored.contains(f.id),
+                                   mirrorPan: self.mirrorPan, mirrorTilt: self.mirrorTilt)
+            let hp = f.profile.panRange / 2, ht = f.profile.tiltRange / 2
+            p.pan = min(max(current.state.pan + d.pan, -hp), hp)
+            p.tilt = min(max(current.state.tilt + d.tilt, -ht), ht)
+            p.follow = Follow.none
+        }
+    }
+
+    /// Puts every selected head at the same pan/tilt (degrees from center); mirrored ones at its mirror image.
+    func positionSelected(pan: Double, tilt: Double) {
+        let mirrored = mirroredSelection
+        program { p, f in
+            guard f.profile.isMovingHead else { return }
+            let v = Symmetry.apply(pan: pan, tilt: tilt, mirrored: mirrored.contains(f.id),
+                                   mirrorPan: self.mirrorPan, mirrorTilt: self.mirrorTilt)
+            let hp = f.profile.panRange / 2, ht = f.profile.tiltRange / 2
+            p.pan = min(max(v.pan, -hp), hp)
+            p.tilt = min(max(v.tilt, -ht), ht)
+            p.follow = Follow.none
+        }
+    }
+
+    // MARK: - Position calibration
+
+    /// Largest correction, in physical degrees: enough for a head that is off by a lot (or patched/hung
+    /// differently than in the visualizer). Past the head's own range the DMX value just stops at the end.
+    static let calibrationLimit = 180.0
+    /// Degrees per pad crossing for dragging (kept fine; the steps reach the big corrections).
+    static let calibrationDragRange = 45.0
+
+    var movingHeads: [Fixture] { show.fixtures.filter(\.profile.isMovingHead) }
+
+    /// Shifts one head's calibration (physical degrees, DMX output only).
+    func nudgeCalibration(_ id: UUID, pan dp: Double, tilt dt: Double) {
+        guard let i = storage.fixtures.firstIndex(where: { $0.id == id }) else { return }
+        let limit = Self.calibrationLimit
+        liveEdit { show in
+            show.fixtures[i].panOffset = min(max(show.fixtures[i].panOffset + dp, -limit), limit)
+            show.fixtures[i].tiltOffset = min(max(show.fixtures[i].tiltOffset + dt, -limit), limit)
+        }
+    }
+
+    func resetCalibration(_ ids: some Sequence<UUID>) {
+        let ids = Set(ids)
+        willEdit()
+        for i in storage.fixtures.indices where ids.contains(storage.fixtures[i].id) {
+            storage.fixtures[i].panOffset = 0
+            storage.fixtures[i].tiltOffset = 0
+            storage.fixtures[i].panReversed = false
+            storage.fixtures[i].tiltReversed = false
+        }
+        structureRevision &+= 1
+    }
+
+    /// Calibration: the real head turns the other way on that axis. DMX output only; the software's
+    /// axes, the visualizer and aiming don't change (see `Fixture.panReversed`).
+    func setReversed(_ id: UUID, pan: Bool? = nil, tilt: Bool? = nil) {
+        guard let i = storage.fixtures.firstIndex(where: { $0.id == id }) else { return }
+        willEdit()
+        if let pan { storage.fixtures[i].panReversed = pan }
+        if let tilt { storage.fixtures[i].tiltReversed = tilt }
+        structureRevision &+= 1
+    }
+
+    /// Guided calibration: the heads hold a fixed pose of the software (model degrees) with an open white
+    /// beam, so the real beam can be compared with where the software says it goes.
+    func calibrationPose(_ heads: [UUID], pan: Double, tilt: Double, solo: UUID?) {
+        willEdit(affectsShow: false)
+        for f in storage.fixtures where heads.contains(f.id) {
+            var p = programmerStorage[f.id]
+            let logical = f.logicalAngles(physicalPan: pan, physicalTilt: tilt)
+            p.pan = logical.pan
+            p.tilt = logical.tilt
+            p.follow = Follow.none
+            p.values[.intensity] = solo == nil || solo == f.id ? 1 : 0
+            for k in [ChannelKind.red, .green, .blue, .white] where f.mode.has(k) { p.values[k] = 1 }
+            for k in [ChannelKind.cyan, .magenta, .yellow] where f.mode.has(k) { p.values[k] = 0 }
+            programmerStorage[f.id] = p
+        }
+        structureRevision &+= 1
+    }
+
+    /// Turns the head 180° seen from above (yaw): for a head whose base faces the other way than in the
+    /// visualizer, so it aims at the opposite side.
+    func turnAround(_ id: UUID) {
+        guard let i = storage.fixtures.firstIndex(where: { $0.id == id }) else { return }
+        willEdit()
+        storage.fixtures[i].rotation.y = ArrayLayout.normalize(storage.fixtures[i].rotation.y + 180)
+        structureRevision &+= 1
+    }
+
+    /// Calibration look: the heads follow the marker with an open white beam, so each real beam can be
+    /// nudged onto the real mark. With `solo`, only that head is lit.
+    func calibrationLook(_ heads: [UUID], marker: UUID, solo: UUID?) {
+        willEdit(affectsShow: false)
+        for f in storage.fixtures where heads.contains(f.id) {
+            var p = programmerStorage[f.id]
+            p.pan = nil
+            p.tilt = nil
+            p.follow = .marker(marker)
+            p.values[.intensity] = solo == nil || solo == f.id ? 1 : 0
+            for k in [ChannelKind.red, .green, .blue, .white] where f.mode.has(k) { p.values[k] = 1 }
+            for k in [ChannelKind.cyan, .magenta, .yellow] where f.mode.has(k) { p.values[k] = 0 }
+            programmerStorage[f.id] = p
+        }
+        structureRevision &+= 1
+    }
+
+    /// Selects exactly these fixtures, in this order.
+    func selectFixtures(_ ids: [UUID]) { select(ids) }
+
+    /// Takes these heads out of the programmer (end of calibration).
+    func releaseProgrammer(_ ids: [UUID]) {
+        willEdit(affectsShow: false)
+        programmerStorage.clear(ids)
+        structureRevision &+= 1
+    }
+
     var activeMarker: Marker? { show.markers.first { $0.id == activeMarkerID } }
 
     func updateMarker(_ id: UUID, _ change: (inout Marker) -> Void) {
-        guard let i = show.markers.firstIndex(where: { $0.id == id }) else { return }
-        change(&show.markers[i])
+        liveEdit { show in
+            guard let i = show.markers.firstIndex(where: { $0.id == id }) else { return }
+            change(&show.markers[i])
+        }
     }
 
     /// Moves a marker's center; followers update on the next frame.
@@ -1044,6 +1697,12 @@ final class ShowController {
         guard let phaser = show.phasers.first(where: { $0.id == id }) else { return }
         let fixtures = phaser.fixtureIDs.compactMap { fid in storage.fixtures.first { $0.id == fid } }
         updatePhaser(id) { $0.fixtureIDs = order.apply(to: fixtures, viewer: viewer) }
+    }
+
+    func orderFollowEffect(_ id: UUID, _ order: FixtureOrder) {
+        guard let effect = show.follows.first(where: { $0.id == id }) else { return }
+        let fixtures = effect.fixtureIDs.compactMap { fid in storage.fixtures.first { $0.id == fid } }
+        updateFollowEffect(id) { $0.fixtureIDs = order.apply(to: fixtures, viewer: viewer) }
     }
 
     func orderGroup(_ id: UUID, _ order: FixtureOrder) {
@@ -1148,14 +1807,66 @@ final class ShowController {
     }
 
     func updatePhaser(_ id: UUID, _ change: (inout Phaser) -> Void) {
-        guard let i = show.phasers.firstIndex(where: { $0.id == id }) else { return }
-        change(&show.phasers[i])
+        liveEdit { show in
+            guard let i = show.phasers.firstIndex(where: { $0.id == id }) else { return }
+            change(&show.phasers[i])
+        }
     }
 
     func phaserUseSelection(_ id: UUID) {
         let ids = selectedFixtures.map(\.id)
         guard !ids.isEmpty else { return }
         updatePhaser(id) { $0.fixtureIDs = ids }
+    }
+
+    // MARK: - Pixel patterns
+
+    /// A pattern over the selection (in selection order), mapped from the front.
+    func addPattern(_ kind: PixelPatternKind) {
+        let ids = selectedFixtures.map(\.id)
+        guard !ids.isEmpty else { return }
+        show.patterns.append(PixelEffect(name: "\(kind.rawValue) \(show.patterns.count + 1)", fixtureIDs: ids, pattern: kind))
+    }
+
+    func updatePattern(_ id: UUID, _ change: (inout PixelEffect) -> Void) {
+        liveEdit { show in
+            guard let i = show.patterns.firstIndex(where: { $0.id == id }) else { return }
+            change(&show.patterns[i])
+        }
+    }
+
+    func deletePattern(_ id: UUID) {
+        show.patterns.removeAll { $0.id == id }
+    }
+
+    func orderPattern(_ id: UUID, _ order: FixtureOrder) {
+        guard let effect = show.patterns.first(where: { $0.id == id }) else { return }
+        let fixtures = effect.fixtureIDs.compactMap { fid in storage.fixtures.first { $0.id == fid } }
+        updatePattern(id) { $0.fixtureIDs = order.apply(to: fixtures, viewer: viewer) }
+    }
+
+    // MARK: - Follow effects
+
+    /// A follow effect with the selection (in selection order) around the active marker.
+    func addFollowEffect(_ mode: FollowMode) {
+        let ids = selectedFixtures.filter(\.profile.isMovingHead).map(\.id)
+        guard !ids.isEmpty else { return }
+        let marker = activeMarker ?? show.markers[0]
+        var effect = FollowEffect(name: "\(mode.rawValue) \(marker.name)", fixtureIDs: ids, marker: marker.id, mode: mode)
+        // Bars with per-cell tilt open cell by cell by default.
+        effect.perCell = mode != .follow && selectedFixtures.contains { $0.mode.cellCount > 1 && $0.mode.cellKinds.contains(.tilt) }
+        show.follows.append(effect)
+    }
+
+    func updateFollowEffect(_ id: UUID, _ change: (inout FollowEffect) -> Void) {
+        liveEdit { show in
+            guard let i = show.follows.firstIndex(where: { $0.id == id }) else { return }
+            change(&show.follows[i])
+        }
+    }
+
+    func deleteFollowEffect(_ id: UUID) {
+        show.follows.removeAll { $0.id == id }
     }
 
     func deletePhaser(_ id: UUID) {
@@ -1192,12 +1903,13 @@ final class ShowController {
 
     func level(of listID: UUID) -> Double {
         _ = structureRevision
+        _ = levelRevision
         return playbacks[listID]?.level ?? 1
     }
 
     func setLevel(of listID: UUID, _ value: Double) {
         playbacks[listID, default: Playback(listID: listID)].level = min(max(value, 0), 1)
-        structureRevision &+= 1
+        levelRevision &+= 1
     }
 
     func progress(of listID: UUID) -> Double {
@@ -1216,11 +1928,7 @@ final class ShowController {
             cue.featureTiming = [:]
         }
         let modes = storage.modes
-        let pool = storage.presetPool
-        let target = list.tracked(upTo: index, modes: modes).reduce(into: [UUID: FixtureValues]()) { result, entry in
-            guard let mode = modes[entry.key] else { return }
-            result[entry.key] = entry.value.resolved(fixtureID: entry.key, mode: mode, presets: pool)
-        }
+        let target = LiveMix.target(of: list, upTo: index, show: storage)
         let visible = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         let time = now
         nextPriority += 1
@@ -1233,9 +1941,8 @@ final class ShowController {
             let timing = cue.timing(for: .position)
             markerFade = (current, markers, time, timing.fade, timing.delay)
         }
-        if let running = list.trackedPhasers(upTo: index).map(Set.init) {
-            for i in storage.phasers.indices { storage.phasers[i].running = running.contains(storage.phasers[i].id) }
-        }
+        let phasers = list.phaserStates(upTo: index, storage.phasers)
+        if phasers != storage.phasers { storage.phasers = phasers }
         selectedListID = listID
         structureRevision &+= 1
         tick()
@@ -1255,6 +1962,8 @@ final class ShowController {
     func off(list id: UUID? = nil) {
         guard let list = list(id) else { return }
         playbacks[list.id]?.release()
+        let phasers = list.phaserStatesAfterOff(storage.phasers)
+        if phasers != storage.phasers { storage.phasers = phasers }
         structureRevision &+= 1
     }
 
@@ -1288,7 +1997,9 @@ final class ShowController {
         let markerChanges = Dictionary(storage.markers.compactMap { m in
             trackedMarkers[m.id] == m.spatial ? nil : (m.id, m.spatial)
         }, uniquingKeysWith: { a, _ in a })
-        let running = storage.phasers.filter(\.running).map(\.id)
+        // Phasers another executor controls stay out of this list's cues.
+        let others = storage.cueLists.filter { $0.id != listID }.reduce(into: Set<UUID>()) { $0.formUnion($1.ownedPhasers) }
+        let running = storage.phasers.filter { $0.running && !others.contains($0.id) }.map(\.id)
         let trackedPhasers = before >= 0 ? list.trackedPhasers(upTo: before) ?? [] : []
         let phaserChange: [UUID]? = Set(running) == Set(trackedPhasers) ? nil : running
 
@@ -1389,6 +2100,13 @@ final class ShowController {
         let list = CueList(name: "Lista \(show.cueLists.count + 1)")
         show.cueLists.append(list)
         selectedListID = list.id
+    }
+
+    /// Moves an executor to another slot (0-based). Executor numbers follow the new order.
+    func moveList(_ id: UUID, to index: Int) {
+        var lists = show
+        guard lists.moveCueList(id, to: index) else { return }
+        show.cueLists = lists.cueLists
     }
 
     func renameList(_ id: UUID, to name: String) {
@@ -1513,10 +2231,46 @@ final class ShowController {
         case .blinder(let on):
             liveFX.blinder = on ?? !liveFX.blinder
             return liveFX.blinder ? "Blinder" : "Blinder apagado"
+        case .pulse(let division):
+            liveFX.pulse = division
+            return division.map { "Pulso \($0.label)" } ?? "Pulso apagado"
+        case .sparkle(let division):
+            liveFX.sparkle = division
+            return division.map { "Sparkle \($0.label)" } ?? "Sparkle apagado"
+        case .kill(let on):
+            liveFX.kill = on ?? !liveFX.kill
+            return liveFX.kill ? "Corte (FX a negro)" : "Corte apagado"
+        case .colorFlash(let color):
+            liveFX.colorFlash = color
+            return color.map { "Flash \($0.title)" } ?? "Flash de color apagado"
         case .fxOff:
             fxOff()
             return "FX apagados"
+        case .cells(let cells, let odd):
+            selectCells(cells, odd: odd)
+            return cellSelection.isEmpty ? "Luminaria completa" : "Celdas " + cellSelection.sorted().map(String.init).joined(separator: ", ")
+        case .clone(let from, let to):
+            let byNumber = Dictionary(storage.fixtures.map { ($0.number, $0.id) }, uniquingKeysWith: { a, _ in a })
+            let sources = from.compactMap { byNumber[$0] }, targets = to.compactMap { byNumber[$0] }
+            guard !sources.isEmpty, !targets.isEmpty else { throw fail("No existen esas luminarias") }
+            let changed = cloneFixtures(from: sources, to: targets, options: CloneOptions())
+            return "Clonadas \(sources.count) → \(targets.count) (\(changed) cues/presets)"
         }
+    }
+
+    // MARK: - Design API (foton-design MCP / CLI)
+
+    @ObservationIgnored let designServer = DesignServer()
+
+    /// Runs a layout design operation on the open show; changes are one undo step.
+    func applyDesign(_ request: [String: Any]) throws -> [String: Any] {
+        var copy = storage
+        var result = try DesignOps.apply(request, to: &copy, library: allProfiles)
+        if let op = request["op"] as? String, !DesignOps.readOnly.contains(op) {
+            show = copy
+            result["show"] = fileURL?.lastPathComponent ?? "sin guardar"
+        }
+        return result
     }
 
     // MARK: - Library
@@ -1542,6 +2296,188 @@ final class ShowController {
     func addToLibrary(_ profile: FixtureProfile) {
         show.library.removeAll { $0.id == profile.id }
         show.library.append(profile)
+    }
+
+    // MARK: - MVR (Depence, grandMA3, Vectorworks…)
+
+    func exportMVR() {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "mvr")].compactMap { $0 }
+        panel.nameFieldStringValue = "\(showName).mvr"
+        panel.message = "El rig de Foton (luminarias, patch, posiciones y rotaciones) para Depence u otro software"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try MVR.export(show.fixtures, layerName: showName).write(to: url)
+        } catch {
+            alert("No se pudo exportar el MVR", error.localizedDescription)
+        }
+    }
+
+    /// Patch list for the crew: CSV and a printable HTML page with the check of overlaps, unpatched fixtures
+    /// and universes without a node, in a folder (by default the show's). Opens the HTML when done.
+    func exportPatchList() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Exportar aquí"
+        panel.message = "Carpeta para el patch list (CSV y HTML para imprimir)"
+        panel.directoryURL = fileURL?.deletingLastPathComponent()
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let snapshot = show
+        let title = showName
+        // Off the main thread, so the output never waits on the disk.
+        Task.detached(priority: .utility) {
+            do {
+                let urls = try PatchList.write(snapshot, title: title, to: folder)
+                await MainActor.run { _ = NSWorkspace.shared.open(urls.html) }
+            } catch {
+                await MainActor.run { self.alert("No se pudo exportar el patch list", error.localizedDescription) }
+            }
+        }
+    }
+
+    /// The rig (MVR with GDTFs) and the programming (Lua) for grandMA3, side by side in one folder.
+    func exportGrandMA3() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "Exportar aquí"
+        panel.message = "Carpeta para el MVR (rig) y el Lua (grupos, presets, cues y phasers) de grandMA3"
+        let library = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("MALightingTechnology/gma3_library")
+        if FileManager.default.fileExists(atPath: library.path) { panel.directoryURL = library }
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        let base = showName.replacingOccurrences(of: "/", with: "-")
+        // MA3 lists the MVR files of gma3_library/mvr in Partial Show Read.
+        let mvrFolder = folder.lastPathComponent == "gma3_library" ? folder.appendingPathComponent("mvr") : folder
+        try? FileManager.default.createDirectory(at: mvrFolder, withIntermediateDirectories: true)
+        let mvr = mvrFolder.appendingPathComponent("\(base).mvr")
+        let lua = folder.appendingPathComponent("\(base).lua")
+        // Pattern videos go where MA3 looks for them (gma3_library/media/videos).
+        let videoFolder = folder.lastPathComponent == "gma3_library" ? folder.appendingPathComponent("media/videos") : folder
+        let snapshot = show
+        var options = MA3Export.Options()
+        var videos: [(PixelEffect, URL)] = []
+        for p in snapshot.patterns {
+            let safe = p.name.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: " ", with: "_")
+            let url = videoFolder.appendingPathComponent("\(base)-\(safe).mp4")
+            options.patternVideos[p.id] = url.lastPathComponent
+            videos.append((p, url))
+        }
+        let name = showName
+        // Rendering the videos takes seconds: off the main thread, so the output never waits.
+        Task.detached(priority: .utility) {
+            var failures: [String] = []
+            do {
+                try FileManager.default.createDirectory(at: videoFolder, withIntermediateDirectories: true)
+                try MVR.export(snapshot.fixtures, layerName: name).write(to: mvr)
+                try MA3Export.lua(snapshot, name: base, options: options).write(to: lua, atomically: true, encoding: .utf8)
+                for (pattern, url) in videos {
+                    do {
+                        _ = try PatternExport.writeVideo(pattern, fixtures: snapshot.fixtures, bpm: snapshot.bpm, to: url)
+                    } catch {
+                        failures.append("\(pattern.name): \(error.localizedDescription)")
+                    }
+                }
+            } catch {
+                await MainActor.run { self.alert("No se pudo exportar para grandMA3", error.localizedDescription) }
+                return
+            }
+            let patternsNote = videos.isEmpty ? "" : """
+
+            3. Patrones de píxeles: cada uno quedó como video en \(videoFolder.path) y como un grupo con sus celdas en la Selection Grid. En MA3 importa el video al pool de Videos, crea un Bitmap con ese video (Content Mode: Clip) y aplícalo al grupo del patrón (At Bitmap). Activa antes el software de terceros (Menu → Settings → Software Update → EULA).
+            """
+            let failureNote = failures.isEmpty ? "" : "\n\nNo se pudieron renderizar: " + failures.joined(separator: "; ")
+            await MainActor.run {
+                self.alert("Exportado para grandMA3", """
+                1. En MA3 importa el rig: Menu → Show Creator → Partial Show Read → MVR → \(mvr.lastPathComponent) (debe estar en gma3_library/mvr).
+                2. Luego escribe en la línea de comandos:
+                LuaFile "\(lua.path)"
+                Crea grupos, presets, una secuencia por lista de cues y una por phaser, en los executors de la página 1.
+                """ + patternsNote + failureNote)
+            }
+        }
+    }
+
+    func importMVR() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [UTType(filenameExtension: "mvr")].compactMap { $0 }
+        panel.message = "Un MVR exportado desde Depence, grandMA3, Vectorworks…"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let scene = try MVR.load(Data(contentsOf: url))
+            alert("MVR importado", importMVR(scene))
+        } catch {
+            alert("No se pudo leer el MVR", error.localizedDescription)
+        }
+    }
+
+    /// Adds the scene's fixtures, or updates the ones Foton exported before (same UUID). Returns a summary.
+    @discardableResult
+    func importMVR(_ scene: MVR.Scene) -> String {
+        var fixtures = show.fixtures
+        var library = show.library
+        var created = 0, updated = 0
+        var missing = Set<String>()
+        var profilesBySpec: [String: FixtureProfile] = [:]
+        func profile(for item: MVR.Item) -> FixtureProfile {
+            if let p = profilesBySpec[item.gdtfSpec] { return p }
+            var found: FixtureProfile?
+            if let data = scene.gdtf[item.gdtfSpec], let p = try? GDTFImporter.load(data: data) {
+                found = p
+                library.removeAll { $0.id == p.id }
+                library.append(p)
+            } else {
+                let spec = item.gdtfSpec.lowercased()
+                let all = allProfiles + library
+                found = all.first { MVR.specName($0).lowercased() == spec }
+                    ?? all.first { spec.contains($0.name.lowercased()) && !$0.name.isEmpty }
+            }
+            let result = found ?? {
+                // No GDTF and nothing similar: a 1-channel placeholder so the position and patch aren't lost.
+                missing.insert(item.gdtfSpec)
+                let name = (item.gdtfSpec as NSString).deletingPathExtension
+                let p = FixtureProfile(manufacturer: "MVR", name: name.isEmpty ? "Sin perfil" : name,
+                                       modes: [FixtureMode(name: item.gdtfMode.isEmpty ? "1ch" : item.gdtfMode,
+                                                           channels: [ChannelDefinition(name: "Dimmer", kind: .intensity)])])
+                library.removeAll { $0.id == p.id }
+                library.append(p)
+                return p
+            }()
+            profilesBySpec[item.gdtfSpec] = result
+            return result
+        }
+        let usedNumbers = Set(fixtures.map(\.number))
+        for item in scene.items {
+            if let i = fixtures.firstIndex(where: { $0.id == item.uuid }) {
+                fixtures[i].name = item.name
+                if item.number > 0 { fixtures[i].number = item.number }
+                fixtures[i].universe = item.universe
+                fixtures[i].address = item.address
+                fixtures[i].position = item.position
+                fixtures[i].rotation = item.rotation
+                updated += 1
+                continue
+            }
+            let p = profile(for: item)
+            let mode = p.modes.firstIndex { $0.name == item.gdtfMode } ?? 0
+            var f = Fixture(name: item.name, profile: p, modeIndex: mode, universe: item.universe, address: item.address,
+                            position: item.position, rotation: item.rotation)
+            f.id = item.uuid
+            f.number = item.number > 0 && !usedNumbers.contains(item.number) ? item.number : 0
+            fixtures.append(f)
+            created += 1
+        }
+        show.library = library
+        show.fixtures = fixtures
+        show.assignFixtureNumbers()
+        var summary = "\(created) luminarias nuevas, \(updated) actualizadas."
+        if !missing.isEmpty {
+            summary += "\n\nSin perfil (el MVR no traía su GDTF; quedaron como dimmer de 1 canal, cámbiales el perfil en el patch): "
+                + missing.sorted().joined(separator: ", ")
+        }
+        return summary
     }
 
     func exportProfile(_ profile: FixtureProfile) {
@@ -1642,10 +2578,8 @@ final class ShowController {
             url = panel.url
         }
         guard let url else { return false }
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         do {
-            try encoder.encode(show).write(to: url, options: .atomic)
+            try ShowFile.encode(show).write(to: url, options: .atomic)
             fileURL = url
             noteRecent(url)
             hasUnsavedChanges = false
@@ -1740,12 +2674,16 @@ final class ShowController {
         launched = true
         remote.controller = self
         remote.start()
+        FotonP1M.shared.start(self)
+        gamepad.start(self)
         djlink.onMasterBeat = { [weak self] bpm, beatInBar in
             guard let self, self.storage.showlist.followMasterBPM, bpm > 20 else { return }
             self.storage.bpm = (bpm * 10).rounded() / 10
             self.clock.align(toBeatInBar: beatInBar)
+            self.lastMasterBeat = self.now
         }
         djlink.start()
+        if audioSource == .input { setAudioSource(.input) }
         if recoverAutosave() { return }
         if reopenLastShow, let last = recentFiles.first, FileManager.default.fileExists(atPath: last.path), load(last) {
             return
@@ -1798,3 +2736,4 @@ final class ShowController {
         a.runModal()
     }
 }
+

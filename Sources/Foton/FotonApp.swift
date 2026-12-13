@@ -1,4 +1,5 @@
 import AppKit
+import FotonCore
 import SwiftUI
 
 /// Asks to save before quitting.
@@ -36,6 +37,14 @@ struct FotonApp: App {
         }
         .defaultSize(width: 1560, height: 940)
         .commands {
+            CommandGroup(replacing: .appInfo) {
+                Button("Acerca de Foton") {
+                    NSApplication.shared.orderFrontStandardAboutPanel(options: [
+                        .credits: NSAttributedString(string: ProDJLinkNotice.full,
+                                                     attributes: [.font: NSFont.systemFont(ofSize: 10)])
+                    ])
+                }
+            }
             CommandGroup(replacing: .newItem) {
                 Button("Nuevo show") { controller.newShow() }.keyboardShortcut("n")
                 Button("Abrir…") { controller.openShow() }.keyboardShortcut("o")
@@ -57,8 +66,16 @@ struct FotonApp: App {
             CommandGroup(replacing: .saveItem) {
                 Button("Guardar") { controller.saveShow() }.keyboardShortcut("s")
                 Button("Guardar como…") { controller.saveShow(as: true) }.keyboardShortcut("s", modifiers: [.command, .shift])
+                Divider()
+                Button("Importar MVR…") { controller.importMVR() }
+                Button("Exportar MVR…") { controller.exportMVR() }
+                Button("Exportar a grandMA3…") { controller.exportGrandMA3() }
+                Button("Exportar patch list…") { controller.exportPatchList() }
             }
             CommandMenu("Cues") {
+                Button(controller.workMode == .show ? "Modo Diseño" : "Modo Show") { controller.toggleWorkMode() }
+                    .keyboardShortcut("s", modifiers: [.command, .option])
+                Divider()
                 Button("GO") { controller.go() }.keyboardShortcut("g")
                 Button("Atrás") { controller.back() }.keyboardShortcut("g", modifiers: [.command, .shift])
                 Button("Terminar fade") { controller.finishFade() }.keyboardShortcut(".", modifiers: [.command])
@@ -70,6 +87,9 @@ struct FotonApp: App {
                 Button("Hoja de cues") { controller.showPane(.cues) }.keyboardShortcut("e", modifiers: [.command, .shift])
                 Button("DJ Link") { controller.showPane(.djlink) }.keyboardShortcut("j", modifiers: [.command, .shift])
                 Button("Tap tempo") { controller.tap() }.keyboardShortcut("t", modifiers: [.command, .option])
+                Divider()
+                Button(controller.remote.mapMode ? "Salir del modo mapeo MIDI" : "Modo mapeo MIDI") { controller.remote.mapMode.toggle() }
+                    .keyboardShortcut("m", modifiers: [.command, .shift])
             }
             CommandMenu("Luminarias") {
                 Button("Patch") { controller.setStage(.patch) }.keyboardShortcut("p", modifiers: [.command, .shift])
@@ -100,6 +120,8 @@ struct FotonApp: App {
                 Button("Locate") { controller.locate() }.keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Seguir marcador activo") { controller.followSelected() }
                     .keyboardShortcut("t")
+                Button("Dejar de seguir") { controller.stopFollowingSelected() }
+                    .keyboardShortcut("t", modifiers: [.command, .shift])
                 Divider()
                 Button(controller.blackout ? "Quitar blackout" : "Blackout") { controller.blackout.toggle() }
                     .keyboardShortcut("b")

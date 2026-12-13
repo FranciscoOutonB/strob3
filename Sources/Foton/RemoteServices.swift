@@ -2,6 +2,7 @@ import CoreMIDI
 import Foundation
 import FotonCore
 import Observation
+import SystemConfiguration
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -27,12 +28,35 @@ final class RemoteControl {
 
     /// While set, the next MIDI note/CC is assigned to this target.
     var learning: MIDITarget?
+    /// Map mode (⌘⇧M): mappable controls show their assignment; click one, then move a control.
+    var mapMode = false {
+        didSet {
+            if mapMode && !midiEnabled { midiEnabled = true }
+            if !mapMode { learning = nil }
+        }
+    }
+
+    func trigger(for target: MIDITarget) -> MIDITrigger? {
+        midiMap.mappings.first { $0.target == target }?.trigger
+    }
     private(set) var oscError: String?
     private(set) var lastActivity: String?
     private(set) var clients: [String] = []
     private(set) var midiSources: [String] = []
 
     @ObservationIgnored private var osc: OSCServer?
+    /// Bonjour ad so the iPad remote finds Foton without typing an address.
+    @ObservationIgnored private var bonjour: NetService?
+    static let bonjourType = "_foton-osc._udp."
+    /// "Foton · MacBook de…" / "Foton Dev · …": the app name tells two instances on one Mac apart.
+    /// The computer name comes from local config (no DNS lookup, unlike Host.current()).
+    static var bonjourName: String {
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Foton"
+        guard let computer = SCDynamicStoreCopyComputerName(nil, nil) as String? else { return app }
+        return String("\(app) · \(computer)".prefix(63))
+    }
+    /// Bands from the R3NE Bands plugin, filled on the OSC queue (see restartOSC).
+    @ObservationIgnored nonisolated let oscBands = OSCBandsInput()
     @ObservationIgnored private let midi = MIDIInput()
     @ObservationIgnored private var subscribers: [String: (address: sockaddr_in, lastSeen: Date)] = [:]
     @ObservationIgnored private var lastStatus: RemoteStatus?
@@ -44,7 +68,7 @@ final class RemoteControl {
         midi.onEvent = { [weak self] event in self?.handle(event) }
         midi.onSourcesChanged = { [weak self] names in self?.midiSources = names }
         midi.onClock = { [weak self] bpm, beat, running in self?.controller?.midiClock(bpm: bpm, beat: beat, running: running) }
-        feedbackTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+        feedbackTimer = Timer.commonModes(interval: 0.1) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.sendFeedback()
                 self?.sendMIDIFeedback()
@@ -107,15 +131,31 @@ final class RemoteControl {
 
     private func restartOSC() {
         osc = nil
+        bonjour?.stop()
+        bonjour = nil
         subscribers = [:]
         clients = []
         oscError = nil
         guard oscEnabled else { return }
         do {
+            let bands = oscBands
             osc = try OSCServer(port: UInt16(clamping: oscPort)) { [weak self] messages, sender in
-                DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(messages, from: sender) } }
+                // R3NE Bands sends ~540 packets/s: store them here, off the main thread, and don't
+                // count the plugin as a client (it never reads feedback).
+                var rest: [OSCMessage] = []
+                for m in messages {
+                    if let slot = R3NEBandsOSC.slot(for: m.address), let v = m.arguments.first?.number {
+                        bands.set(slot, Float(v))
+                    } else {
+                        rest.append(m)
+                    }
+                }
+                guard !rest.isEmpty else { return }
+                DispatchQueue.main.async { MainActor.assumeIsolated { self?.received(rest, from: sender) } }
             }
-        } catch {
+            let service = NetService(domain: "", type: Self.bonjourType, name: Self.bonjourName, port: Int32(oscPort))
+            service.publish()
+            bonjour = service        } catch {
             oscError = "No se pudo abrir el puerto \(oscPort): \(error.localizedDescription)"
         }
     }
@@ -138,6 +178,10 @@ final class RemoteControl {
                 if !isNew, let status = controller?.remoteStatus() {
                     for message in status.messages() { osc?.send(OSC.encode(message), to: sender) }
                 }
+                continue
+            }
+            if action == .ping {
+                osc?.send(OSC.encode(OSCMessage("/foton/pong")), to: sender)
                 continue
             }
             controller?.perform(action)
@@ -164,16 +208,8 @@ final class RemoteControl {
 
     private func handle(_ event: MIDIEvent) {
         if let target = learning, event.kind != .noteOff {
-            let trigger = MIDITrigger(event.kind == .controlChange ? .controller : .note, channel: event.channel, number: event.number)
-            var map = midiMap
-            // One control per target, and a control drives only one target.
-            for i in map.mappings.indices where map.mappings[i].trigger == trigger { map.mappings[i].trigger = nil }
-            if let i = map.mappings.firstIndex(where: { $0.target == target }) {
-                map.mappings[i].trigger = trigger
-            } else {
-                map.mappings.append(MIDIMapping(target, trigger))
-            }
-            midiMap = map
+            let trigger = MIDITrigger(event)
+            midiMap.assign(target, to: trigger)
             learning = nil
             lastActivity = "MIDI aprendido: \(trigger.label) → \(target.label)"
             return
@@ -189,8 +225,7 @@ final class RemoteControl {
     }
 
     func clearTrigger(_ target: MIDITarget) {
-        guard let i = midiMap.mappings.firstIndex(where: { $0.target == target }) else { return }
-        midiMap.mappings[i].trigger = nil
+        midiMap.clear(target)
     }
 }
 
@@ -227,8 +262,27 @@ extension ShowController {
         case .strobe(let division): setStrobe(division)
         case .blinder(let on): liveFX.blinder = on ?? !liveFX.blinder
         case .chase(let division): setChase(division)
+        case .pulse(let division): liveFX.pulse = division
+        case .sparkle(let division): liveFX.sparkle = division
+        case .kill(let on): liveFX.kill = on ?? !liveFX.kill
+        case .colorFlash(let color): liveFX.colorFlash = color
         case .fxOff: fxOff()
-        case .subscribe: break
+        case .speed(let value): speedMaster = min(max(value, 0), 2)
+        case .fixtureLevel(let number, let level):
+            if let f = show.fixtures.first(where: { $0.number == number }) { setIntensity(of: f.id, level) }
+        case .selectFixture(let number, let add):
+            if let f = show.fixtures.first(where: { $0.number == number }) { remoteSelect(f.id, add: add) }
+        case .selectNone: remoteSelectNone()
+        case .param(let id, let value): setRemoteParam(id, value)
+        case .nudge(let pan, let tilt): nudgeSelected(pan: pan, tilt: tilt)
+        case .position(let pan, let tilt): positionSelected(pan: pan, tilt: tilt)
+        case .color(let r, let g, let b, let useWhite): setSelectionColor(RGB(r, g, b), useWhite: useWhite)
+        case .storePreset(let feature):
+            if let group = FeatureGroup(number: feature) { _ = storePreset(group) }
+        case .mirror(let pan, let tilt):
+            mirrorPan = pan
+            mirrorTilt = tilt
+        case .subscribe, .ping: break
         }
     }
 
@@ -238,6 +292,7 @@ extension ShowController {
         let current = show
         s.show = showName
         s.timecode = timecode
+        s.webPort = remote.webEnabled ? remote.webPort : 0
         s.bpm = current.bpm
         s.master = grandMaster
         s.blackout = blackout
@@ -251,91 +306,138 @@ extension ShowController {
             let index = cueIndex(of: list.id)
             let cue = index.flatMap { list.cues.indices.contains($0) ? list.cues[$0] : nil }
             return RemoteStatus.Executor(name: list.name, cueNumber: cue?.numberText ?? "", cueName: cue?.name ?? "",
-                                         level: level(of: list.id), active: index != nil)
+                                         level: level(of: list.id), active: index != nil, flash: flashing.contains(list.id))
+        }
+        s.speed = speedMaster
+        let existing = Set(current.fixtures.map(\.id))
+        let selected = selection
+        s.groups = current.groups.map { g in
+            let members = Set(g.fixtureIDs).intersection(existing)
+            return RemoteStatus.Item(name: g.name, active: !members.isEmpty && members == selected)
+        }
+        let live = Dictionary(outputFixtures.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let held = programmer
+        let selectedIDs = selection
+        s.fixtures = current.fixtures.filter { $0.number > 0 }.sorted { $0.number < $1.number }.map { f in
+            let out = live[f.id] ?? f
+            return RemoteStatus.Fixture(number: f.number, name: f.name, level: (out.state[.intensity] * 100).rounded() / 100,
+                                        programmed: held[f.id].values[.intensity] != nil,
+                                        x: f.position.x, z: f.position.z, selected: selectedIDs.contains(f.id),
+                                        color: Self.planColor(out))
+        }
+        let venue = current.venue
+        s.venue = [venue.centerX, venue.centerZ, venue.width, venue.depth]
+        let chosen = selectedFixtures
+        s.selectionCount = chosen.count
+        s.selectionTitle = chosen.count == 1 ? chosen[0].name : chosen.isEmpty ? "" : "\(chosen.count) luminarias"
+        s.params = chosen.first.map(remoteParams) ?? []
+        s.selectionColor = selectionColor.map { [min(max($0.r, 0), 1), min(max($0.g, 0), 1), min(max($0.b, 0), 1)] } ?? []
+        s.mirrorPan = mirrorPan
+        s.mirrorTilt = mirrorTilt
+        // Same pad as the inspector: spans of the widest head, each dot on its own range.
+        let heads = chosen.filter(\.profile.isMovingHead)
+        if !heads.isEmpty {
+            let mirrored = mirroredSelection
+            s.panSpan = heads.map(\.profile.panRange).max() ?? 0
+            s.tiltSpan = heads.map(\.profile.tiltRange).max() ?? 0
+            s.heads = heads.prefix(RemoteStatus.maxHeads).map { f in
+                let shown = programmedFixture(f.id) ?? f
+                return RemoteStatus.Head(x: shown.state.pan / max(f.profile.panRange / 2, 0.001),
+                                         y: shown.state.tilt / max(f.profile.tiltRange / 2, 0.001),
+                                         mirrored: mirrored.contains(f.id))
+            }
+        }
+        s.presets = FeatureGroup.allCases.map { feature in
+            current.presets(for: feature).enumerated().map { i, p in
+                RemoteStatus.Item(name: p.name, active: isLit(.preset(feature.number, i + 1)))
+            }
         }
         return s
     }
 }
 
-/// Listens to every MIDI source (MIDI 1.0 channel voice messages).
-final class MIDIInput: @unchecked Sendable {
-    var onEvent: (@MainActor (MIDIEvent) -> Void)?
-    var onSourcesChanged: (@MainActor ([String]) -> Void)?
-    /// Incoming MIDI clock: tempo (once known) and whether this pulse starts a beat.
-    var onClock: (@MainActor (_ bpm: Double?, _ beat: Bool, _ running: Bool) -> Void)?
-    private var follower = MIDIClockFollower()
-    private var client = MIDIClientRef()
-    private var port = MIDIPortRef()
-    private var enabled = false
+// MARK: - iPad remote: selection controls
 
-    func setEnabled(_ on: Bool) {
-        enabled = on
-        if on { setUp() }
-        connectSources()
+extension ShowController {
+    /// Same order as the inspector's fader bank.
+    static let remoteColorKinds: [ChannelKind] = [.red, .green, .blue, .white, .amber, .uv, .lime, .cyan, .magenta, .yellow]
+    static let remoteBeamKinds: [ChannelKind] = [.zoom, .focus, .iris]
+
+    /// Plan dot color: the beam color for RGB/CMY heads, warm white otherwise.
+    static func planColor(_ f: Fixture) -> Int {
+        guard f.mode.has(.red) || f.mode.has(.cyan) else { return 0xFFE6B3 }
+        func byte(_ v: Double) -> Int { Int((min(max(v, 0), 1) * 255).rounded()) }
+        return byte(f.state[.red]) << 16 | byte(f.state[.green]) << 8 | byte(f.state[.blue])
     }
 
-    private func setUp() {
-        guard client == 0 else { return }
-        MIDIClientCreateWithBlock("Foton" as CFString, &client) { [weak self] notification in
-            if notification.pointee.messageID == .msgSetupChanged {
-                DispatchQueue.main.async { self?.connectSources() }
+    /// The inspector's controls for the first selected fixture: dimmer, colors, beam, pan/tilt and raw channels.
+    func remoteParams(for first: Fixture) -> [RemoteStatus.Param] {
+        let shown = programmedFixture(first.id) ?? first
+        let held = programmer[first.id]
+        let mode = first.mode
+        func percent(_ v: Double) -> String { "\(Int((v * 100).rounded()))%" }
+        var params: [RemoteStatus.Param] = [
+            RemoteStatus.Param(id: "k:intensity", label: "Dimmer", group: "Luz", value: shown.state[.intensity],
+                               display: percent(shown.state[.intensity]), programmed: held.touches(.intensity),
+                               kind: ChannelKind.intensity.rawValue),
+        ]
+        for kind in Self.remoteColorKinds where mode.has(kind) {
+            params.append(RemoteStatus.Param(id: "k:\(kind.rawValue)", label: kind.label, group: "Color", value: shown.state[kind],
+                                             display: percent(shown.state[kind]), programmed: held.touches(kind),
+                                             kind: kind.rawValue))
+        }
+        for kind in Self.remoteBeamKinds where mode.has(kind) {
+            params.append(RemoteStatus.Param(id: "k:\(kind.rawValue)", label: kind.label, group: "Haz", value: shown.state[kind],
+                                             display: percent(shown.state[kind]), programmed: held.touches(kind),
+                                             kind: kind.rawValue))
+        }
+        if first.profile.isMovingHead {
+            for (id, range, degrees) in [("pan", first.profile.panRange, shown.state.pan), ("tilt", first.profile.tiltRange, shown.state.tilt)] {
+                let span = max(range, 0.001)
+                params.append(RemoteStatus.Param(id: id, label: id == "pan" ? "Pan" : "Tilt", group: "Posición",
+                                                 value: min(max((degrees + span / 2) / span, 0), 1),
+                                                 display: "\(Int(degrees.rounded()))°",
+                                                 programmed: id == "pan" ? held.pan != nil : held.tilt != nil, kind: id))
             }
         }
-        MIDIInputPortCreateWithProtocol(client, "Foton entrada" as CFString, ._1_0, &port) { [weak self] list, _ in
-            self?.read(list)
+        for channel in mode.channels where !channel.kind.isContinuous && channel.fineLevel == 0 {
+            let dmx = shown.state.raw[channel.name] ?? channel.defaultValue
+            let steps = StepPicker.steps(for: channel).map { r in
+                RemoteStatus.Step(dmx: r.start, label: r.label, color: channel.kind == .colorWheel ? r.displayColor?.hex : nil)
+            }
+            let current = StepPicker.steps(for: channel).first { dmx >= $0.start && dmx <= $0.end }?.label
+            params.append(RemoteStatus.Param(id: "raw:\(channel.name)", label: channel.name,
+                                             group: steps.isEmpty ? "Canales" : channel.name,
+                                             value: Double(dmx) / 255, display: current ?? "\(dmx)",
+                                             programmed: held.raw[channel.name] != nil, steps: steps,
+                                             kind: channel.kind.rawValue))
         }
+        return params
     }
 
-    private func connectSources() {
-        var names: [String] = []
-        for i in 0..<MIDIGetNumberOfSources() {
-            let source = MIDIGetSource(i)
-            var name: Unmanaged<CFString>?
-            MIDIObjectGetStringProperty(source, kMIDIPropertyDisplayName, &name)
-            names.append((name?.takeRetainedValue() as String?) ?? "Fuente \(i + 1)")
-            guard port != 0 else { continue }
-            if enabled { MIDIPortConnectSource(port, source, nil) } else { MIDIPortDisconnectSource(port, source) }
-        }
-        let callback = onSourcesChanged
-        DispatchQueue.main.async { MainActor.assumeIsolated { callback?(names) } }
-    }
-
-    private func read(_ list: UnsafePointer<MIDIEventList>) {
-        var events: [MIDIEvent] = []
-        var clock: (bpm: Double?, beat: Bool, running: Bool)?
-        for packet in list.unsafeSequence() {
-            let words = packet.words()
-            for word in words {
-                // Type 1 = system real-time: clock pulses, start, continue, stop.
-                if word >> 28 == 0x1 {
-                    let now = ProcessInfo.processInfo.systemUptime
-                    switch UInt8((word >> 16) & 0xFF) {
-                    case 0xF8:
-                        let bpm = follower.pulse(at: now)
-                        let beat = follower.isOnBeat
-                        if beat || clock == nil { clock = (bpm, beat, true) }
-                    case 0xFA, 0xFB:
-                        follower.start()
-                        clock = (nil, false, true)
-                    case 0xFC:
-                        follower.stop()
-                        clock = (nil, false, false)
-                    default: break
-                    }
-                    continue
+    /// Sets a selection control from the remote (same edits the inspector makes).
+    func setRemoteParam(_ id: String, _ value: Double) {
+        let v = min(max(value, 0), 1)
+        if id.hasPrefix("k:"), let kind = ChannelKind(rawValue: String(id.dropFirst(2))) {
+            program { p, _ in p.values[kind] = v }
+        } else if id == "pan" || id == "tilt" {
+            guard let first = selectedFixtures.first else { return }
+            let span = max(id == "pan" ? first.profile.panRange : first.profile.tiltRange, 0.001)
+            let degrees = v * span - span / 2
+            let shown = Dictionary(selectedFixtures.compactMap { f in programmedFixture(f.id).map { (f.id, $0) } },
+                                   uniquingKeysWith: { a, _ in a })
+            program { p, f in
+                // Freeze the other axis where it is so the head doesn't jump.
+                if let s = shown[f.id] {
+                    if p.pan == nil { p.pan = s.state.pan }
+                    if p.tilt == nil { p.tilt = s.state.tilt }
                 }
-                // Universal MIDI Packet type 2 = MIDI 1.0 channel voice: [type|group][status][data1][data2]
-                guard word >> 28 == 0x2 else { continue }
-                let status = UInt8((word >> 16) & 0xFF), d1 = UInt8((word >> 8) & 0x7F), d2 = UInt8(word & 0x7F)
-                if let e = MIDIEvent(status: status, data1: d1, data2: d2) { events.append(e) }
+                p.follow = Follow.none
+                if id == "pan" { p.pan = degrees } else { p.tilt = degrees }
             }
+        } else if id.hasPrefix("raw:") {
+            let name = String(id.dropFirst(4))
+            program { p, _ in p.raw[name] = Int((v * 255).rounded()) }
         }
-        if let clock, enabled {
-            let callback = onClock
-            DispatchQueue.main.async { MainActor.assumeIsolated { callback?(clock.bpm, clock.beat, clock.running) } }
-        }
-        guard !events.isEmpty, enabled else { return }
-        let callback = onEvent
-        DispatchQueue.main.async { MainActor.assumeIsolated { for e in events { callback?(e) } } }
     }
 }

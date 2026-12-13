@@ -36,8 +36,11 @@ struct SpatialBar: View {
                 axis("Y", \.y, marker)
                 axis("Z", \.z, marker)
                 Button("Seguir") { controller.followSelected() }
-                    .help("Las luminarias seleccionadas siguen a «\(marker.name)» (en el programmer)")
+                    .help("Las luminarias seleccionadas siguen a «\(marker.name)» (en el programmer) · ⌘T")
                     .disabled(controller.selection.isEmpty)
+                Button("Dejar de seguir") { controller.stopFollowingSelected() }
+                    .help("Las seleccionadas se quedan apuntando donde están ahora · ⇧⌘T")
+                    .disabled(!controller.selectionFollows)
                 Button("Apuntar") { controller.aimSelected(at: controller.markerPositions[marker.id] ?? marker.spatial.center) }
                     .help("Apunta una vez al marcador y se queda fijo")
                     .disabled(controller.selection.isEmpty)
@@ -70,15 +73,18 @@ struct SpatialBar: View {
                     Text("Velocidad").fixedSize()
                     Slider(value: $controller.speedMaster, in: 0...2).frame(width: 80)
                         .help("Master de velocidad de phasers y marcadores: \(Int(controller.speedMaster * 100))%")
+                        .midiMappable(.speed)
                     Button("1×") { controller.speedMaster = 1 }.controlSize(.small)
                 }
                 HStack(spacing: 6) {
                     Text("Master").fixedSize()
                     Slider(value: $controller.grandMaster, in: 0...1).frame(width: 100)
+                        .midiMappable(.master)
                 }
                 Toggle("Blackout", isOn: $controller.blackout)
                     .toggleStyle(.button)
                     .tint(.red)
+                    .midiMappable(.blackout)
             }
         }
         .buttonStyle(.bordered)
@@ -143,6 +149,8 @@ struct DMXMonitorView: View {
             }
         }
         .padding()
+        .onAppear { controller.frameViewers += 1 }
+        .onDisappear { controller.frameViewers -= 1 }
     }
 
     private func ownerMap() -> [Int: String] {
@@ -156,16 +164,24 @@ struct DMXMonitorView: View {
     }
 }
 
+/// Blinks on the beat. Its own view so only the dot redraws at UI rate, not the BPM field next to it.
+struct BeatLight: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        Circle()
+            .fill(Color.orange.opacity(controller.beatPhase < 0.15 ? 1 : 0.2))
+            .frame(width: 10, height: 10)
+    }
+}
+
 /// BPM field, Tap button and a light that blinks on the beat.
 struct TempoControl: View {
     @Environment(ShowController.self) private var controller
 
     var body: some View {
-        let beat = controller.beatPhase
         HStack(spacing: 6) {
-            Circle()
-                .fill(Color.orange.opacity(beat < 0.15 ? 1 : 0.2))
-                .frame(width: 10, height: 10)
+            BeatLight()
             TextField("BPM", value: Binding(get: { controller.liveBPM }, set: { controller.setBPM($0) }),
                       format: .number.precision(.fractionLength(0...1)))
                 .textFieldStyle(.roundedBorder)
@@ -173,6 +189,7 @@ struct TempoControl: View {
             Text("BPM").foregroundStyle(.secondary)
             Button("Tap") { controller.tap() }
                 .help("Toca al ritmo para fijar el tempo (también ⌥⌘T, OSC /foton/tap o MIDI)")
+                .midiMappable(.tap)
         }
     }
 }

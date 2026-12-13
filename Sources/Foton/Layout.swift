@@ -2,9 +2,17 @@ import AppKit
 import SwiftUI
 
 /// Anything that can be shown in a cell of the workspace: the stage views (previs, patch, DMX) and the panels.
+/// Design (everything) or Show (only what you operate with). Each remembers its own layout.
+enum WorkMode: String {
+    case design, show
+
+    var title: String { self == .show ? "Show" : "Diseño" }
+    var layoutKey: String { self == .show ? "layout.show" : "layout" }
+}
+
 enum PaneKind: String, Codable, CaseIterable {
     case plan, scene, patch, monitor
-    case faders, color, cues, presets, phasers, executors, fx, djlink
+    case groups, faders, color, cues, presets, phasers, patterns, follows, position, executors, fx, audio, djlink
 
     static let stages: [PaneKind] = [.plan, .scene, .patch, .monitor]
     static let panels: [PaneKind] = allCases.filter { !$0.isStage }
@@ -17,6 +25,7 @@ enum PaneKind: String, Codable, CaseIterable {
         case .scene: "3D"
         case .patch: "Patch"
         case .monitor: "DMX"
+        case .groups: "Grupos"
         case .faders: "Faders"
         case .color: "Color"
         case .cues: "Cues"
@@ -24,6 +33,10 @@ enum PaneKind: String, Codable, CaseIterable {
         case .phasers: "Phasers"
         case .executors: "Executors"
         case .fx: "FX en vivo"
+        case .audio: "Audio reactivo"
+        case .follows: "Seguimientos"
+        case .position: "Posición"
+        case .patterns: "Patrones"
         case .djlink: "DJ Link"
         }
     }
@@ -34,6 +47,7 @@ enum PaneKind: String, Codable, CaseIterable {
         case .scene: "cube"
         case .patch: "tablecells"
         case .monitor: "number.square"
+        case .groups: "circle.grid.3x3.fill"
         case .faders: "slider.vertical.3"
         case .color: "paintpalette"
         case .cues: "list.number"
@@ -41,6 +55,10 @@ enum PaneKind: String, Codable, CaseIterable {
         case .phasers: "waveform.path"
         case .executors: "slider.horizontal.below.square.filled.and.square"
         case .fx: "bolt.fill"
+        case .audio: "waveform.and.magnifyingglass"
+        case .follows: "scope"
+        case .position: "move.3d"
+        case .patterns: "square.grid.3x3.fill"
         case .djlink: "opticaldiscdrive"
         }
     }
@@ -183,9 +201,10 @@ struct PaneCellView: View {
             Group {
                 switch cell.kind {
                 case .plan: PlanView()
-                case .scene: Stage3DView(controller: controller)
+                case .scene: Stage3DView(controller: controller, cellID: cell.id)
                 case .patch: PatchMatrixView()
                 case .monitor: DMXMonitorView()
+                case .groups: ScrollView { GroupPool(large: true) }
                 case .faders: InspectorView()
                 case .color: ColorPanel()
                 case .cues: CueSheetPanel()
@@ -193,6 +212,10 @@ struct PaneCellView: View {
                 case .phasers: PhaserPanel()
                 case .executors: PlaybackPanel()
                 case .fx: LiveFXPanel()
+                case .audio: AudioReactivePanel()
+                case .follows: FollowPanel()
+                case .position: PositionPanel()
+                case .patterns: PatternPanel()
                 case .djlink: DJLinkPanel()
                 }
             }
