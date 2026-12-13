@@ -34,8 +34,9 @@ xcodebuild -project FotonRemote/FotonRemote.xcodeproj -scheme FotonRemote -desti
 
 El proyecto depende del paquete local (`..`, producto `FotonCore`): la app usa el mismo protocolo OSC, color,
 `Show`, Composer, `DMXRenderer`, `LightEngine`/`OutputPump` y `BandAnalyzer`/`AudioReactor` que Foton. Las pruebas
-viven en `FotonCoreTests` (`swift test`). Ableton Link se compila solo si existe `Vendor/AbletonLink-iOS/Link.xcconfig`
-(ver `Base.xcconfig` y `LEGAL.md`; es GPL y no se distribuye).
+viven en `FotonCoreTests` (`swift test`). Ableton Link entra con LinkKit, el SDK de Ableton para iOS:
+`./scripts/linkkit.sh` lo baja a `Vendor/LinkKit` (fuera de git, su licencia no deja redistribuirlo). Sin él, la app
+compila sin Link. Ver `Base.xcconfig`, `LEGAL.md` y `docs/APP_STORE.md`.
 
 ## Show en esta iPad
 

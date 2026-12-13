@@ -1,5 +1,6 @@
 import FotonCore
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 extension UTType {
@@ -148,20 +149,29 @@ struct AudioSection: View {
         .onChange(of: host.audioSource) { _, _ in refreshInputs() }
 
         Section {
-            if AbletonLinkService.isAvailable {
-                @Bindable var link = host.abletonLink
-                Toggle("Ableton Link", isOn: $link.enabled)
-                if link.enabled {
-                    LabeledContent("Apps en la sesión", value: "\(link.peers)")
-                    if let bpm = link.sessionBPM { LabeledContent("Tempo", value: String(format: "%.1f BPM", bpm)) }
+            @Bindable var link = host.abletonLink
+            if AbletonLinkService.usesSettingsPane {
+                // Ableton's guidelines: a row named «Ableton Link» with its state, opening their settings pane.
+                NavigationLink {
+                    AbletonLinkPane(service: host.abletonLink)
+                        .navigationTitle("Ableton Link")
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    LabeledContent("Ableton Link", value: link.enabled ? "Activado" : "Desactivado")
                 }
+            } else if AbletonLinkService.isAvailable {
+                Toggle("Ableton Link", isOn: $link.enabled)
             } else {
                 Text("Esta compilación no incluye Ableton Link.").foregroundStyle(.secondary)
             }
+            if link.enabled {
+                LabeledContent("Apps en la sesión", value: "\(link.peers)")
+                if let bpm = link.sessionBPM { LabeledContent("Tempo", value: String(format: "%.1f BPM", bpm)) }
+            }
         } header: {
-            Text("Tempo")
+            Text("Sincronía")
         } footer: {
-            Text("Ableton Link comparte tempo y fase con Live, Resolume o R3NE. Solo se incluye si su SDK para iOS está en Vendor/AbletonLink-iOS (ver LEGAL.md).")
+            Text("Ableton Link comparte tempo y fase con Live, Resolume, R3NE y otras apps en la misma red.")
         }
     }
 
@@ -210,4 +220,19 @@ extension View {
                           document: exportDocument.wrappedValue, contentType: .json,
                           defaultFilename: "\(host.showName).foton") { _ in }
     }
+}
+
+/// Ableton's own Link settings pane, from LinkKit.
+struct AbletonLinkPane: UIViewControllerRepresentable {
+    let service: AbletonLinkService
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        #if canImport(LinkKit)
+        service.makeSettingsController() ?? UIViewController()
+        #else
+        UIViewController()
+        #endif
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }

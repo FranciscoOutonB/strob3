@@ -231,7 +231,11 @@ final class ShowHost {
     }
 
     private func restoreLastShow() {
-        guard let data = try? Data(contentsOf: Self.lastShowURL), let show = try? ShowFile.decode(data) else { return }
+        guard let data = try? Data(contentsOf: Self.lastShowURL), let show = try? ShowFile.decode(data) else {
+            // First launch: the demo show, so the app runs without a Mac or a show file.
+            load(Show.demo(), name: "Demo", url: nil)
+            return
+        }
         var stale = false
         let url = (UserDefaults.standard.data(forKey: "show.bookmark")).flatMap {
             try? URL(resolvingBookmarkData: $0, bookmarkDataIsStale: &stale)

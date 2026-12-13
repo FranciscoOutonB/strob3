@@ -85,6 +85,7 @@
 				F0A000000000000000000041 /* Sources */,
 				F0A000000000000000000040 /* Frameworks */,
 				F0A000000000000000000042 /* Resources */,
+				F0A0000000000000000000B0 /* LinkKit y licencias */,
 			);
 			buildRules = (
 			);
@@ -144,6 +145,30 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		F0A0000000000000000000B0 /* LinkKit y licencias */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+				"$(TARGET_BUILD_DIR)/$(EXECUTABLE_PATH)",
+			);
+			name = "LinkKit y licencias";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -euo pipefail\n# LinkKit trae textos localizados del panel de Ableton Link: se copian a la app si el SDK está instalado.\nif [ -n \"${STROB3_LINKKIT_BUNDLE:-}\" ] && [ -d \"$STROB3_LINKKIT_BUNDLE\" ]; then\n  rsync -a --delete \"$STROB3_LINKKIT_BUNDLE\" \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/\"\nfi\n# La versión de la App Store no puede llevar la Link de código abierto (GPL): solo LinkKit.\nBIN=\"$TARGET_BUILD_DIR/$EXECUTABLE_PATH\"\nif [ \"$CONFIGURATION\" = \"Release\" ] && [ -f \"$BIN\" ] && nm \"$BIN\" 2>/dev/null | grep -q \"abl_link_\"; then\n  echo \"error: el binario trae Ableton Link GPL (abl_link). Para la App Store usa LinkKit (./scripts/linkkit.sh).\"\n  exit 1\nfi\n";
+			showEnvVarsInLog = 0;
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		F0A000000000000000000041 /* Sources */ = {

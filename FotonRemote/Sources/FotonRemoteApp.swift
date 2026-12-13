@@ -23,6 +23,9 @@ struct FotonRemoteApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     // Back from the background: the socket may be dead, don't wait for the timeout.
                     if phase == .active { link.reconnect() }
+                    // Ableton Link: active in the foreground only (LinkKit guidelines).
+                    if phase == .active { host.abletonLink.setActive(true) }
+                    if phase == .background { host.abletonLink.setActive(false) }
                 }
                 .onOpenURL { url in
                     // A show from Files, AirDrop or another app: open it and run it here.
@@ -72,6 +75,9 @@ struct ConnectionSettings: View {
                     Text("Pantalla")
                 } footer: {
                     Text("Automático ajusta botones y faders al tamaño del iPad: 100 % en un iPad de 13\" horizontal.")
+                }
+                Section {
+                    NavigationLink("Acerca de STROB3") { AboutView() }
                 }
             }
             .navigationTitle(link.mode == .show ? "Show" : "Conexión")

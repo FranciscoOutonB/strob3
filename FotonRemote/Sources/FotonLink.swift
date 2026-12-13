@@ -29,7 +29,8 @@ final class FotonLink {
 
     static let serviceType = "_foton-osc._udp"
 
-    var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .remote {
+    /// A fresh install starts in «Show en esta iPad» with the demo show, so it works without a Mac on the network.
+    var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .show {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: "mode")
             guard mode != oldValue else { return }

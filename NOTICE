@@ -23,6 +23,10 @@ Ableton Link (optional, not in this repository)
   GNU General Public License, version 2 or later. Builds that include it ship its LICENSE.md.
   Link bundles asio-standalone, Boost Software License 1.0.
 
+LinkKit, Ableton Link SDK for iOS (optional, not in this repository; iPad app)
+  https://github.com/Ableton/LinkKit · Copyright (c) Ableton AG
+  Ableton Link SDK License v2.0. Ableton Link is a trademark of Ableton AG.
+
 Companion module (companion-module-foton/)
   Copyright (C) 2026 Francisco Outón · MIT License (companion-module-foton/LICENSE).
 

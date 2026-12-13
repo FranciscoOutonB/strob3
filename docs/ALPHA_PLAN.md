@@ -14,7 +14,7 @@ Barrido del 13 dic 2026: código (motor, app, servidores de red), build y apertu
 
 | # | Decisión | Opciones | Recomendación |
 |---|----------|----------|---------------|
-| D1 | **Licencia** | **Decidido: GPLv3 o posterior + CLA**, con doble licencia para publicar la app de iPad en la App Store (sin Link). | — |
+| D1 | **Licencia** | **Decidido: GPLv3 o posterior + CLA**, con doble licencia para publicar la app de iPad en la App Store (con LinkKit, el SDK de Ableton para iOS). | — |
 | D2 | **Bundle id / dominio** | mantener `com.fran.foton*` · migrar (p. ej. `app.strob3.*`) | Migrar **antes** del alpha. Después rompe ajustes, autoguardado y el tipo de archivo `com.fran.foton.show`. Hay que escribir una migración de prefs una sola vez. |
 | D3 | **Nombre "Foton" en protocolos** | dejar · renombrar | Renombrar a STROB3 en el alpha (anuncio DJ Link, fuente MIDI, OSC `/foton/…` con alias, `.foton.json`, carpeta de Application Support), con compatibilidad de lectura. Ahora es barato; con usuarios, no. |
 | D4 | **Email en el historial** | publicar tal cual · reescribir con `git filter-repo --mailmap` | Reescribir antes del primer push, solo si no quieres publicar el gmail. Aparece en 12 commits y en `companion/manifest.json`. |
@@ -54,7 +54,7 @@ Hoy cualquier equipo de la red del venue puede tumbar o controlar la consola.
 
 ### Licencia y repo
 - [x] `LICENSE` con el texto oficial de la GPLv3 (o posterior), más `NOTICE`, `CLA.md`, `CONTRIBUTING.md` y `SECURITY.md`.
-- [x] `LEGAL.md`: licencia, doble licencia para la App Store (iPad sin Link), marca fuera de la GPL; `ableton_link.sh` sin "código cerrado".
+- [x] `LEGAL.md`: licencia, doble licencia para la App Store (iPad con LinkKit), marca fuera de la GPL; `ableton_link.sh` sin "código cerrado".
 - [x] `NOTICE` con Ableton Link (GPLv2+, asio/Boost) y las referencias de protocolo.
 - [x] `companion-module-foton/LICENSE` (MIT).
 - [ ] **Commitear `branding/strob3/App.xcassets/`.** Hoy no está trackeado, así que `bundle.sh` falla en un clon limpio y el pbxproj modificado de la app de iPad apunta a esa carpeta.
