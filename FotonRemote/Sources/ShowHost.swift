@@ -106,7 +106,9 @@ final class ShowHost {
         let (input, kick) = currentBands()
         let engineInput = runner.tick(time: time, bands: input, externalKick: kick)
         engine.publish(engineInput)
-        runner.output = engine.latest.composed
+        let latest = engine.latest
+        runner.output = latest.composed
+        runner.mixed = latest.mixed
         ticks &+= 1
         // Controls and meters at 20 Hz.
         if ticks % 2 == 0 {

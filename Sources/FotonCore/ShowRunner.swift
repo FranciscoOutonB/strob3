@@ -28,6 +28,8 @@ public final class ShowRunner: ConsoleTarget {
     public private(set) var selectedListID: UUID?
     /// What the engine sent out last (set by the host from `LightEngine.latest`); cues fade from it.
     public var output: [Fixture] = []
+    /// Playback mix before the programmer and effects (set by the host from `LightEngine.latest`).
+    public var mixed: [Fixture] = []
     /// Output settings used instead of the show's (the iPad's own network), without touching the file.
     public var outputOverride: OutputSettings?
     /// The operator edited the document since the last save.
@@ -59,6 +61,7 @@ public final class ShowRunner: ConsoleTarget {
         selectionOrder = []
         held = HeldControls()
         output = []
+        mixed = []
         previousStates = [:]
         liveFX = LiveFX()
         audioReactor.reset()
@@ -117,6 +120,7 @@ public final class ShowRunner: ConsoleTarget {
         let frame = LightEngine.compute(input, time: time, seconds: input.seconds, beats: input.beats,
                                         previous: previousStates)
         output = frame.composed
+        mixed = frame.mixed
         previousStates = Dictionary(frame.composed.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         return frame.frames
     }
@@ -400,14 +404,14 @@ public final class ShowRunner: ConsoleTarget {
     /// Moves the selected heads by a pan/tilt delta in degrees, keeping their spread. Stops following.
     public func nudgeSelected(pan dp: Double, tilt dt: Double) {
         let mirrored = mirroredSelection
-        let live = Dictionary(output.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         program { p, f in
             guard f.profile.isMovingHead else { return }
             let d = Symmetry.apply(pan: dp, tilt: dt, mirrored: mirrored.contains(f.id),
                                    mirrorPan: mirrorPan, mirrorTilt: mirrorTilt)
             let hp = f.profile.panRange / 2, ht = f.profile.tiltRange / 2
-            let pan = p.pan ?? live[f.id]?.pan ?? f.state.pan
-            let tilt = p.tilt ?? live[f.id]?.tilt ?? f.state.tilt
+            let visible = (p.pan == nil || p.tilt == nil) ? visibleState(of: f) : nil
+            let pan = p.pan ?? visible?.pan ?? f.state.pan
+            let tilt = p.tilt ?? visible?.tilt ?? f.state.tilt
             p.pan = min(max(pan + d.pan, -hp), hp)
             p.tilt = min(max(tilt + d.tilt, -ht), ht)
             p.follow = Follow.none
@@ -428,8 +432,16 @@ public final class ShowRunner: ConsoleTarget {
         }
     }
 
+    /// Mix plus programmer, without phasers or live FX, as on the Mac. A head that follows a
+    /// target takes its live aim, so freezing one axis keeps it where it points now.
     public func visibleState(of fixture: Fixture) -> FixtureState {
-        output.first { $0.id == fixture.id }?.state ?? fixture.state
+        let base = mixed.first { $0.id == fixture.id } ?? fixture
+        var f = programmer.applied(to: base, presets: show.presetPool)
+        if f.followsTarget, let live = output.first(where: { $0.id == fixture.id }) {
+            f.state.pan = live.state.pan
+            f.state.tilt = live.state.tilt
+        }
+        return f.state
     }
 
     // MARK: - Status for the controls

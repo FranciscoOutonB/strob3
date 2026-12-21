@@ -88,7 +88,11 @@ import Testing
         runner.select([spot.id])
         var visible = spot
         visible.state.tilt = 24
-        runner.output = [visible]
+        runner.mixed = [visible]
+        // The output carries a tilt phaser's offset; freezing tilt must ignore it.
+        var modulated = visible
+        modulated.state.tilt = 24 + 15
+        runner.output = [modulated]
         runner.perform(.param("pan", 0.75))
         #expect(runner.programmer[spot.id].pan == spot.profile.panRange / 4)
         #expect(runner.programmer[spot.id].tilt == 24)
@@ -102,6 +106,24 @@ import Testing
         #expect(runner.programmer[spot.id].raw["Missing"] == nil)
         runner.setParameter(.pan, 0.25, perFixtureRange: true)
         #expect(runner.programmer[spot.id].pan == -spot.profile.panRange / 4)
+    }
+
+    @Test func nudgeStartsFromTheMixNotThePhaserOutput() throws {
+        let show = SampleShow.make()
+        let runner = ShowRunner(show: show)
+        let spot = try #require(show.fixtures.first { $0.profile.isMovingHead })
+        runner.select([spot.id])
+        var mixed = spot
+        mixed.state.pan = 10
+        mixed.state.tilt = 20
+        runner.mixed = [mixed]
+        var modulated = mixed
+        modulated.state.pan = 40
+        modulated.state.tilt = 50
+        runner.output = [modulated]
+        runner.perform(.nudge(pan: 5, tilt: 0))
+        #expect(runner.programmer[spot.id].pan == 15)
+        #expect(runner.programmer[spot.id].tilt == 20)
     }
 
     @Test func designQueriesAndEditsHaveSeparateCommitBehavior() throws {
