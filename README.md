@@ -37,10 +37,14 @@ STROB3 es software libre bajo la **GPLv3 o posterior** ([LICENSE](LICENSE), avis
 
 ## Estructura
 
-- `Sources/FotonCore`: modelo, render DMX, protocolos, importador OFL y geometría (sin UI, con tests).
+- `Sources/FotonCore`: modelo, reproducción, render DMX, comandos, importadores y geometría. Mantiene disponibles los tipos de los dos módulos siguientes.
+- `Sources/FotonTiming`: reloj monotónico, tempo, divisiones musicales y medición del rendimiento.
+- `Sources/FotonOutput`: envío independiente por Art-Net, sACN y USB, con estadísticas de transmisión.
 - `Sources/Foton`: app SwiftUI + SceneKit.
 - `Sources/FotonDecks`: players virtuales de Pro DJ Link para pruebas.
 - `Sources/FotonDesign`: `foton-design`, CLI y servidor MCP para diseñar el rig.
-- `FotonRemote/`: app de iPad (proyecto de Xcode) para controlar Foton por OSC. Ver [FotonRemote/README.md](FotonRemote/README.md).
+- `FotonRemote/`: app de iPad (proyecto de Xcode) para controlar Foton por OSC o ejecutar un show local. Ver [FotonRemote/README.md](FotonRemote/README.md).
+
+Consulta la [arquitectura de reproducción y salida DMX](docs/PLAYBACK.md) para seguir el recorrido de un cue y entender los contadores de salida.
 
 Ejes del mundo: X a la derecha, Y hacia arriba, Z hacia el público. Una rotación de 0 significa que la luminaria está colgada con el haz hacia abajo en tilt 0; para una en el piso usa roll Z = 180°.

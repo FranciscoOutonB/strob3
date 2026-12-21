@@ -283,62 +283,12 @@ final class RemoteControl {
     }
 }
 
-extension ShowController {
-    /// Runs an action coming from OSC, MIDI or Companion.
-    func perform(_ action: RemoteAction) {
-        switch action {
-        case .go(let list): go(list: listID(number: list))
-        case .back(let list): back(list: listID(number: list))
-        case .off(let list): off(list: listID(number: list))
-        case .gotoCue(let number, let list):
-            guard let id = listID(number: list), let index = self.list(id)?.index(ofNumber: number) else { return }
-            fire(list: id, index: index)
-        case .clear: clearProgrammer()
-        case .tap: tap()
-        case .setBPM(let bpm): setBPM(bpm)
-        case .blackout(let on): blackout = on ?? !blackout
-        case .highlight(let on): highlight = on ?? !highlight
-        case .master(let level): grandMaster = level
-        case .level(let list, let level):
-            if let id = listID(number: list) { setLevel(of: id, level) }
-        case .preset(let feature, let number):
-            guard let group = FeatureGroup(number: feature) else { return }
-            let pool = show.presets(for: group)
-            if pool.indices.contains(number - 1) { applyPreset(pool[number - 1].id) }
-        case .group(let n):
-            let groups = show.groups
-            if groups.indices.contains(n - 1) { selectGroup(groups[n - 1].id, additive: false) }
-        case .command(let line): runCommand(line)
-        case .flash(let list, let on):
-            if let id = listID(number: list) { setFlash(id, on) }
-        case .swap(let list, let on):
-            if let id = listID(number: list) { setSwap(id, on) }
-        case .strobe(let division): setStrobe(division)
-        case .blinder(let on): liveFX.blinder = on ?? !liveFX.blinder
-        case .chase(let division): setChase(division)
-        case .pulse(let division): liveFX.pulse = division
-        case .sparkle(let division): liveFX.sparkle = division
-        case .kill(let on): liveFX.kill = on ?? !liveFX.kill
-        case .colorFlash(let color): liveFX.colorFlash = color
-        case .fxOff: fxOff()
-        case .speed(let value): speedMaster = min(max(value, 0), 2)
-        case .fixtureLevel(let number, let level):
-            if let f = show.fixtures.first(where: { $0.number == number }) { setIntensity(of: f.id, level) }
-        case .selectFixture(let number, let add):
-            if let f = show.fixtures.first(where: { $0.number == number }) { remoteSelect(f.id, add: add) }
-        case .selectNone: remoteSelectNone()
-        case .param(let id, let value): setRemoteParam(id, value)
-        case .nudge(let pan, let tilt): nudgeSelected(pan: pan, tilt: tilt)
-        case .position(let pan, let tilt): positionSelected(pan: pan, tilt: tilt)
-        case .color(let r, let g, let b, let useWhite): setSelectionColor(RGB(r, g, b), useWhite: useWhite)
-        case .storePreset(let feature):
-            if let group = FeatureGroup(number: feature) { _ = storePreset(group) }
-        case .mirror(let pan, let tilt):
-            mirrorPan = pan
-            mirrorTilt = tilt
-        case .subscribe, .ping: break
-        }
-    }
+extension ShowController: @preconcurrency ConsoleTarget {
+    func perform(_ command: ConsoleCommand) { dispatch(command) }
+    var chaseOrder: [UUID] { fxGroups.isEmpty ? selectionOrder : [] }
+    func recallPreset(_ id: UUID) { _ = applyPreset(id) }
+    func executeLine(_ line: String) { runCommand(line) }
+    func recordPreset(_ group: FeatureGroup) { _ = storePreset(group) }
 
     /// Snapshot for OSC feedback.
     func remoteStatus() -> RemoteStatus {
@@ -470,29 +420,7 @@ extension ShowController {
         return params
     }
 
-    /// Sets a selection control from the remote (same edits the inspector makes).
-    func setRemoteParam(_ id: String, _ value: Double) {
-        let v = min(max(value, 0), 1)
-        if id.hasPrefix("k:"), let kind = ChannelKind(rawValue: String(id.dropFirst(2))) {
-            program { p, _ in p.values[kind] = v }
-        } else if id == "pan" || id == "tilt" {
-            guard let first = selectedFixtures.first else { return }
-            let span = max(id == "pan" ? first.profile.panRange : first.profile.tiltRange, 0.001)
-            let degrees = v * span - span / 2
-            let shown = Dictionary(selectedFixtures.compactMap { f in programmedFixture(f.id).map { (f.id, $0) } },
-                                   uniquingKeysWith: { a, _ in a })
-            program { p, f in
-                // Freeze the other axis where it is so the head doesn't jump.
-                if let s = shown[f.id] {
-                    if p.pan == nil { p.pan = s.state.pan }
-                    if p.tilt == nil { p.tilt = s.state.tilt }
-                }
-                p.follow = Follow.none
-                if id == "pan" { p.pan = degrees } else { p.tilt = degrees }
-            }
-        } else if id.hasPrefix("raw:") {
-            let name = String(id.dropFirst(4))
-            program { p, _ in p.raw[name] = Int((v * 255).rounded()) }
-        }
+    func visibleState(of fixture: Fixture) -> FixtureState {
+        programmedFixture(fixture.id)?.state ?? fixture.state
     }
 }

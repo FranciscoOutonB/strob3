@@ -94,12 +94,44 @@ struct ShowSections: View {
                 .keyboardType(.numbersAndPunctuation)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            LabeledContent("Frames enviados", value: "\(host.framesSent)")
             if let error = host.outputError { Text(error).font(.footnote).foregroundStyle(.red) }
         } header: {
             Text("Salida DMX")
         } footer: {
             Text("Art-Net o sACN, con el mismo render que STROB3, a 40 cuadros por segundo desde su propio hilo. La interfaz del show es la de la Mac; aquí elige la de la iPad (Wi-Fi o adaptador Ethernet).")
+        }
+
+        Section {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                let output = host.outputStatistics
+                VStack(spacing: 9) {
+                    if let render = host.renderMetrics {
+                        LabeledContent("Motor") { Text("\(render.hz, specifier: "%.1f") Hz") }
+                        LabeledContent("Render medio / pico") {
+                            Text("\(render.meanMS, specifier: "%.2f") / \(render.peakMS, specifier: "%.2f") ms")
+                        }
+                        LabeledContent("Carga del motor") { Text("\(render.load * 100, specifier: "%.1f") %") }
+                        ProgressView(value: min(render.load, 1))
+                            .tint(render.load >= 1 ? .red : .accentColor)
+                    } else { Text("Midiendo el motor…") }
+                    Divider()
+                    if let timing = output.timing {
+                        LabeledContent("Salida DMX") { Text("\(timing.hz, specifier: "%.1f") Hz") }
+                        if let jitter = timing.peakJitterMS {
+                            LabeledContent("Jitter máximo") { Text("\(jitter, specifier: "%.2f") ms") }
+                        }
+                    } else { LabeledContent("Salida DMX", value: "Sin muestra") }
+                    LabeledContent("Frames enviados", value: "\(output.sent)")
+                    LabeledContent("De ellos, repetidos", value: "\(output.repeated)")
+                    LabeledContent("Descartados por congestión", value: "\(output.dropped)")
+                    LabeledContent("Frames con error", value: "\(output.failed)")
+                }
+                .monospacedDigit()
+            }
+        } header: {
+            Text("Rendimiento en vivo")
+        } footer: {
+            Text("La carga indica cuánto de los 25 ms disponibles por cuadro usa el render medio. El jitter mide la mayor desviación del intervalo entre envíos.")
         }
 
         AudioSection()

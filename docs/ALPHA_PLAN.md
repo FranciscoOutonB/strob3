@@ -100,7 +100,7 @@ Hoy cualquier equipo de la red del venue puede tumbar o controlar la consola.
 - [ ] **Autoguardado y snapshots de deshacer:** codificar en una cola de fondo (`ShowController.swift:66,2560,2582,2694`).
 - [ ] **DJ Link:** sacar el I/O bloqueante de `Task.detached` y pasarlo a una cola propia, y poner un LRU en `metadataCache` (`DJLinkService.swift:216-247`).
 - [x] **Bucles con conteos no confiables:** `DBServer.swift:225` y `RekordboxANLZ.swift:42`. Validar 1…6 en el paquete de posición (`DJLink.swift:345`).
-- [ ] **Locks:** cambiar `os_unfair_lock` guardado en un `var` por `OSAllocatedUnfairLock` (`LightEngine.swift:56,152`), y proteger `OutputPump.onError`.
+- [x] **Locks.** `LightEngine` y `OutputPump` usan `OSAllocatedUnfairLock`. El acceso a `OutputPump.onError` está protegido.
 - [ ] **Force unwraps:**
   - `OFLBrowser.swift:53/61/90`: un fabricante con espacios hace crash.
   - `RemoteControlView.swift:114`: IPv6.

@@ -2,46 +2,6 @@ import FotonCore
 import SwiftUI
 
 extension ShowController {
-    /// Executor flash: full level while held. An executor that was off starts on its first cue and goes off again on release.
-    func setFlash(_ id: UUID, _ on: Bool) {
-        if on {
-            guard !flashing.contains(id) else { return }
-            flashing.insert(id)
-            if cueIndex(of: id) == nil, let list = list(id), !list.cues.isEmpty {
-                fire(list: id, index: 0, fadeOverride: 0)
-                flashStarted.insert(id)
-            }
-        } else {
-            flashing.remove(id)
-            if flashStarted.remove(id) != nil { off(list: id) }
-        }
-    }
-
-    /// Swap: flash this executor and take every other executor's dimmer out while held.
-    func setSwap(_ id: UUID, _ on: Bool) {
-        setFlash(id, on)
-        if on {
-            swapping = id
-        } else if swapping == id {
-            swapping = nil
-        }
-    }
-
-    func setFlashPreset(_ id: UUID, _ on: Bool) {
-        if on { flashPresets.insert(id) } else { flashPresets.remove(id) }
-    }
-
-    func setStrobe(_ division: BeatDivision?) {
-        liveFX.strobe = division
-    }
-
-    /// Chase over the selection in selection order (every fixture if nothing is selected). With FX groups
-    /// chosen, it runs over those groups in their stored order instead.
-    func setChase(_ division: BeatDivision?) {
-        liveFX.chase = division
-        liveFX.chaseFixtures = division == nil || !fxGroups.isEmpty ? [] : selectionOrder
-    }
-
     /// Fixtures of the chosen FX groups, in group order (nil = every fixture).
     var fxTargetOrder: [UUID]? {
         guard !fxGroups.isEmpty else { return nil }
@@ -63,11 +23,6 @@ extension ShowController {
         return fx
     }
 
-    func fxOff() {
-        let duty = liveFX.strobeDuty
-        liveFX = LiveFX()
-        liveFX.strobeDuty = duty
-    }
 }
 
 /// A button that acts on press and on release (flash, hold-to-strobe…).
@@ -121,7 +76,7 @@ struct LiveFXPanel: View {
                 scope
                 Spacer(minLength: 8)
                 LiveBPMLabel()
-                Button { controller.fxOff() } label: { Text("Apagar FX").padding(.horizontal, 6) }
+                Button { controller.perform(.fxOff) } label: { Text("Apagar FX").padding(.horizontal, 6) }
                     .controlSize(.large)
                     .disabled(!fx.isActive)
                     .help("Apaga todos los FX. También: fx off, strobe 16, chase 8, pulso 4, sparkle 8, corte, fxcolor rojo…")
@@ -130,27 +85,27 @@ struct LiveFXPanel: View {
             HStack(alignment: .top, spacing: 8) {
                 column("Strobe", .white) {
                     ForEach(divisions, id: \.self) { d in
-                        let strobe = pad(d.label, .gray, fx.strobe == d) { controller.setStrobe(next($0, d, fx.strobe)) }
+                        let strobe = pad(d.label, .gray, fx.strobe == d) { controller.perform(.strobe(next($0, d, fx.strobe))) }
                         if d == .sixteenth { strobe.midiMappable(.strobe) } else { strobe }
                     }
                     slider("Duración", $controller.liveFX.strobeDuty, 0.1...0.8)
                 }
                 column("Chase", .orange) {
                     ForEach(divisions, id: \.self) { d in
-                        let chase = pad(d.label, .orange, fx.chase == d) { controller.setChase(next($0, d, fx.chase)) }
+                        let chase = pad(d.label, .orange, fx.chase == d) { controller.perform(.chase(next($0, d, fx.chase))) }
                         if d == .eighth { chase.midiMappable(.chase) } else { chase }
                     }
                     direction(fx.chasePattern)
                 }
                 column("Pulso", .pink) {
                     ForEach([BeatDivision.half, .quarter, .eighth, .sixteenth], id: \.self) { d in
-                        let pulse = pad(d.label, .pink, fx.pulse == d) { controller.liveFX.pulse = next($0, d, fx.pulse) }
+                        let pulse = pad(d.label, .pink, fx.pulse == d) { controller.perform(.pulse(next($0, d, fx.pulse))) }
                         if d == .quarter { pulse.midiMappable(.pulse) } else { pulse }
                     }
                 }
                 column("Sparkle", .cyan) {
                     ForEach(divisions, id: \.self) { d in
-                        let sparkle = pad(d.label, .cyan, fx.sparkle == d) { controller.liveFX.sparkle = next($0, d, fx.sparkle) }
+                        let sparkle = pad(d.label, .cyan, fx.sparkle == d) { controller.perform(.sparkle(next($0, d, fx.sparkle))) }
                         if d == .eighth { sparkle.midiMappable(.sparkle) } else { sparkle }
                     }
                     slider("Cantidad", $controller.liveFX.sparkleDensity, 0.1...0.8)
@@ -160,7 +115,7 @@ struct LiveFXPanel: View {
                         ForEach(0..<3) { r in
                             GridRow {
                                 ForEach(FlashColor.allCases[(r * 2)..<(r * 2 + 2)], id: \.self) { c in
-                                    pad(c.title, c.tint, fx.colorFlash == c) { controller.liveFX.colorFlash = next($0, c, fx.colorFlash) }
+                                    pad(c.title, c.tint, fx.colorFlash == c) { controller.perform(.colorFlash(next($0, c, fx.colorFlash))) }
                                         .midiMappable(.colorFlash(c))
                                 }
                             }
@@ -168,10 +123,10 @@ struct LiveFXPanel: View {
                     }
                 }
                 column("Golpes", .yellow) {
-                    pad("Blinder", .yellow, fx.blinder) { controller.liveFX.blinder = $0 }
+                    pad("Blinder", .yellow, fx.blinder) { controller.perform(.blinder($0)) }
                         .midiMappable(.blinder)
                         .help("Todo a blanco y lleno")
-                    pad("Blackout", .red, fx.kill) { controller.liveFX.kill = $0 }
+                    pad("Blackout", .red, fx.kill) { controller.perform(.kill($0)) }
                         .midiMappable(.kill)
                         .help("A negro lo que esté en «Aplica a» (el blackout general sigue en ⌘B)")
                 }

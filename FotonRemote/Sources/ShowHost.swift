@@ -13,8 +13,10 @@ final class ShowHost {
 
     let runner = ShowRunner()
     @ObservationIgnored private let pump = OutputPump()
-    @ObservationIgnored private lazy var engine = LightEngine(pump: pump, startTime: startTime)
-    @ObservationIgnored private let startTime = Date()
+    var outputStatistics: OutputStatistics { pump.statistics }
+    var renderMetrics: FrameMetrics? { engine.performance }
+    @ObservationIgnored private lazy var engine = LightEngine(pump: pump, clock: showClock)
+    @ObservationIgnored private let showClock = ShowClock()
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
     /// Where the controls get the state from (FotonLink in show mode).
@@ -24,7 +26,6 @@ final class ShowHost {
     private(set) var fileURL: URL?
     private(set) var message: String?
     private(set) var outputError: String?
-    private(set) var framesSent = 0
     private(set) var isRunning = false
     /// Bumps on every edit of phasers, patterns or the patch, so the edit tabs refresh.
     private(set) var revision = 0
@@ -97,7 +98,7 @@ final class ShowHost {
         if audioSource != .off { startAudio() }
     }
 
-    private var now: Double { Date().timeIntervalSince(startTime) }
+    private var now: Double { showClock.now }
 
     private func tick() {
         let time = now
@@ -112,7 +113,6 @@ final class ShowHost {
             onStatus?(runner.status(showName: showName))
             bands = runner.lastBands
             hits = runner.audioHits
-            framesSent = pump.framesSent
         }
     }
 
@@ -243,8 +243,8 @@ final class ShowHost {
         load(show, name: UserDefaults.standard.string(forKey: "show.name") ?? "Show", url: url)
     }
 
-    /// The show as it is now (tempo and anything the cues changed), in Foton's file format.
-    func showData() throws -> Data { try ShowFile.encode(runner.show) }
+    /// The authored show, excluding cue playback and external tempo.
+    func showData() throws -> Data { try ShowFile.encode(runner.document) }
 
     /// Writes the show back where it was opened from (Files, iCloud Drive…).
     func save() {

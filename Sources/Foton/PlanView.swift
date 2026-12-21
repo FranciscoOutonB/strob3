@@ -444,18 +444,6 @@ struct PlanView: View {
         return best
     }
 
-    /// Smallest distance between any two points (screen points).
-    static func closestDistance(_ points: [CGPoint]) -> Double {
-        guard points.count > 1 else { return .infinity }
-        var best = Double.infinity
-        for i in points.indices {
-            for j in points.indices where j > i {
-                best = min(best, hypot(points[i].x - points[j].x, points[i].y - points[j].y))
-            }
-        }
-        return best
-    }
-
     private func drawVenue(_ ctx: GraphicsContext, _ map: PlanMapping, _ venue: Venue) {
         let b = venue.bounds
         let room = CGRect(origin: map.point(b.minX, b.minZ),
@@ -624,9 +612,9 @@ private struct PlanLabels: View {
         let order = Dictionary(uniqueKeysWithValues: controller.selectionOrder.enumerated().map { ($1, $0 + 1) })
         Canvas { ctx, _ in
             // Names only when fixtures are far enough apart on screen; otherwise their numbers.
-            let crowded = PlanView.closestDistance(fixtures.map { map.point($0.position.x, $0.position.z) }) < 70
-            for f in fixtures {
-                let p = map.point(f.position.x, f.position.z)
+            let points = fixtures.map { map.point($0.position.x, $0.position.z) }
+            let crowded = PlanSpacing.crowded(points, below: 70)
+            for (f, p) in zip(fixtures, points) {
                 let r: CGFloat = f.profile.isMovingHead ? 9 : 7
                 if crowded {
                     ctx.draw(Text("\(f.number)").font(.system(size: 8).monospacedDigit()).foregroundStyle(.secondary),

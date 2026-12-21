@@ -155,12 +155,16 @@ public struct FixtureMode: Codable, Hashable, Sendable {
 
     /// Functions controlled per cell.
     public var cellKinds: Set<ChannelKind> { layout.kinds }
+    package var hasMasterDimmer: Bool { layout.hasMasterDimmer }
+    var hasCellDimmer: Bool { layout.hasCellDimmer }
 }
 
 private struct CellLayout: Sendable {
     let cells: [Int?]
     let count: Int
     let kinds: Set<ChannelKind>
+    let hasMasterDimmer: Bool
+    let hasCellDimmer: Bool
 
     init(_ channels: [ChannelDefinition]) {
         var totals: [ChannelKind: Int] = [:]
@@ -181,6 +185,8 @@ private struct CellLayout: Sendable {
             return n
         }
         self.cells = cells
+        hasMasterDimmer = zip(channels, cells).contains { $0.kind == .intensity && $1 == nil }
+        hasCellDimmer = zip(channels, cells).contains { $0.kind == .intensity && $1 != nil }
         count = cells.compactMap { $0 }.max() ?? 0
         kinds = Set(zip(channels, cells).compactMap { $1 == nil ? nil : $0.kind })
     }

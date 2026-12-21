@@ -49,7 +49,7 @@ private struct ExecutorStrip: View {
     var body: some View {
         let index = controller.cueIndex(of: list.id)
         let selected = controller.selectedList?.id == list.id
-        let level = Binding(get: { controller.level(of: list.id) }, set: { controller.setLevel(of: list.id, $0) })
+        let level = Binding(get: { controller.level(of: list.id) }, set: { controller.execute(.level($0), on: list.id) })
         VStack(spacing: 6) {
             Button { controller.selectedListID = list.id } label: {
                 VStack(spacing: 1) {
@@ -69,12 +69,12 @@ private struct ExecutorStrip: View {
                 VerticalFader(label: "Nivel", value: level, display: "\(Int((level.wrappedValue * 100).rounded()))%", tint: .yellow)
                     .midiMappable(.execLevel(number))
                 VStack(spacing: 6) {
-                    Button { controller.go(list: list.id) } label: { Text("GO").frame(width: 34) }
+                    Button { controller.execute(.go, on: list.id) } label: { Text("GO").frame(width: 34) }
                         .buttonStyle(.borderedProminent).tint(.green)
                         .midiMappable(.execGo(number))
-                    Button { controller.back(list: list.id) } label: { Image(systemName: "backward.fill").frame(width: 34) }
+                    Button { controller.execute(.back, on: list.id) } label: { Image(systemName: "backward.fill").frame(width: 34) }
                         .midiMappable(.execBack(number))
-                    Button { controller.off(list: list.id) } label: { Text("Off").frame(width: 34) }
+                    Button { controller.execute(.off, on: list.id) } label: { Text("Off").frame(width: 34) }
                         .disabled(index == nil)
                         .midiMappable(.execOff(number))
                 }
@@ -82,12 +82,12 @@ private struct ExecutorStrip: View {
             }
             HStack(spacing: 4) {
                 HoldButton(tint: .orange, active: controller.flashing.contains(list.id) && controller.swapping != list.id,
-                           onChange: { controller.setFlash(list.id, $0) }) {
+                           onChange: { controller.execute(.flash($0), on: list.id) }) {
                     Text("Flash").font(.caption)
                 }
                 .help("Nivel al 100% mientras lo mantienes")
                 .midiMappable(.execFlash(number))
-                HoldButton(tint: .red, active: controller.swapping == list.id, onChange: { controller.setSwap(list.id, $0) }) {
+                HoldButton(tint: .red, active: controller.swapping == list.id, onChange: { controller.execute(.swap($0), on: list.id) }) {
                     Text("Swap").font(.caption)
                 }
                 .help("Solo este executor mientras lo mantienes")

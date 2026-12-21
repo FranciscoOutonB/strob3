@@ -1,63 +1,7 @@
 import Foundation
 
-/// Something an external controller (OSC, MIDI, Companion) can ask Foton to do.
-public enum RemoteAction: Equatable, Sendable {
-    case go(list: Int?)
-    case back(list: Int?)
-    case off(list: Int?)
-    case gotoCue(Double, list: Int?)
-    case clear
-    case tap
-    case setBPM(Double)
-    /// nil toggles.
-    case blackout(Bool?)
-    case highlight(Bool?)
-    case master(Double)
-    case level(list: Int, Double)
-    case preset(feature: Int, number: Int)
-    case group(Int)
-    case command(String)
-    /// Executor flash: full level while held (true = pressed).
-    case flash(list: Int, Bool)
-    /// Executor swap: only this executor's dimmer while held.
-    case swap(list: Int, Bool)
-    case strobe(BeatDivision?)
-    /// nil toggles; momentary buttons send true/false.
-    case blinder(Bool?)
-    case chase(BeatDivision?)
-    /// Intensity hit on every step (nil = off).
-    case pulse(BeatDivision?)
-    /// Random fixtures lit on every step (nil = off).
-    case sparkle(BeatDivision?)
-    /// Everything in the FX scope dark; nil toggles.
-    case kill(Bool?)
-    /// Everything in the FX scope at full in a color (nil = off).
-    case colorFlash(FlashColor?)
-    case fxOff
-    /// Speed master of phasers and marker movements (0…2, 1 = normal).
-    case speed(Double)
-    /// The sender wants state feedback.
-    case subscribe
-    /// Keep-alive: Foton answers /foton/pong so the client knows it's still there.
-    case ping
-    /// Intensity of one fixture (by its user number) in the programmer, without changing the selection.
-    case fixtureLevel(number: Int, Double)
-    /// Selects a fixture by number: alone, or added to / removed from the selection (`add`).
-    case selectFixture(number: Int, add: Bool)
-    case selectNone
-    /// Sets a parameter of the selection (`RemoteStatus.Param.id`) to 0…1.
-    case param(String, Double)
-    /// Moves the selected heads by pan/tilt degrees, keeping their spread and mirroring (XY pad drag).
-    case nudge(pan: Double, tilt: Double)
-    /// Puts every selected head at pan/tilt degrees from center, mirrored ones at the mirror image (pad double tap).
-    case position(pan: Double, tilt: Double)
-    /// Symmetric programming: the left half of the selection moves as a mirror image.
-    case mirror(pan: Bool, tilt: Bool)
-    /// Color of the selection (0…1 RGB). With `useWhite`, RGBW fixtures put the common part on white.
-    case color(r: Double, g: Double, b: Double, useWhite: Bool)
-    /// Stores the selection in the preset pool of a feature (4 = Color).
-    case storePreset(feature: Int)
-}
+/// Existing OSC, MIDI and Companion clients use this spelling.
+public typealias RemoteAction = ConsoleCommand
 
 // MARK: - OSC
 
@@ -213,7 +157,9 @@ public enum OSC {
         case "fxoff": return pressed ? .fxOff : nil
         case "goto":
             guard let cue = first else { return nil }
-            return .gotoCue(cue, list: m.arguments.dropFirst().first?.number.map { Int($0) })
+            guard let target = m.arguments.dropFirst().first else { return .gotoCue(cue, list: nil) }
+            guard let value = target.number, let n = Int(exactly: value), n > 0 else { return nil }
+            return .gotoCue(cue, list: n)
         case "cmd":
             if case .string(let s)? = m.arguments.first { return .command(s) }
             return nil

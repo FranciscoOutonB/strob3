@@ -487,3 +487,21 @@ public enum DesignOps {
         }
     }
 }
+
+extension ConsoleCommand {
+    /// Design requests run on a copy. The Mac and the file-based CLI commit
+    /// only successful edits. Queries never create undo entries or rewrite files.
+    public struct Design {
+        private let request: [String: Any]
+
+        public init(_ request: [String: Any]) { self.request = request }
+
+        public func apply(to show: Show, library: [FixtureProfile]) throws
+            -> (response: [String: Any], edited: Show?) {
+            var copy = show
+            let response = try DesignOps.apply(request, to: &copy, library: library)
+            let readOnly = DesignOps.readOnly.contains(request["op"] as? String ?? "")
+            return (response, readOnly ? nil : copy)
+        }
+    }
+}

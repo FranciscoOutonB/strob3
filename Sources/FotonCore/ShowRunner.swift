@@ -2,22 +2,26 @@ import Foundation
 
 /// Runs a Foton show without Foton's editor: executors (Go, Back, Off, Flash, Swap, faders), grand master,
 /// blackout, BPM and tap, speed master, live FX, presets, groups, the programmer and audio links.
-/// It mirrors Foton's own playback rules (`ShowController` on the Mac) and builds the same `EngineInput`,
+/// It shares playback rules with Foton (`ShowController` on the Mac) and builds the same `EngineInput`,
 /// so `LightEngine` renders the same DMX on the iPad as on the Mac for the same state.
 ///
 /// Not thread-safe: use it from one thread (the main thread). Frames are computed by `LightEngine` on its
 /// own thread and sent by `OutputPump`; `tick` only hands the engine the current state.
-public final class ShowRunner {
-    public private(set) var show: Show
+public final class ShowRunner: ConsoleTarget {
+    /// Authored state for saving, exporting and recovery.
+    public private(set) var document: Show
+    /// Visible state for controls and live feedback.
+    public var show: Show { playback.liveShow(document) }
     public var grandMaster = 1.0
     public var blackout = false
     /// Scales every phaser and marker movement (1 = normal, 0…2).
     public var speedMaster = 1.0
     public var highlight = false
     public var liveFX = LiveFX()
-    public private(set) var flashing: Set<UUID> = []
-    public private(set) var swapping: UUID?
-    public private(set) var flashPresets: Set<UUID> = []
+    private var held = HeldControls()
+    public var flashing: Set<UUID> { held.flashing }
+    public var swapping: UUID? { held.swapping }
+    public var flashPresets: Set<UUID> { held.presets }
     public private(set) var programmer = Programmer()
     /// Selected fixtures in selection order (drives chases and phaser spread).
     public private(set) var selectionOrder: [UUID] = []
@@ -26,15 +30,12 @@ public final class ShowRunner {
     public var output: [Fixture] = []
     /// Output settings used instead of the show's (the iPad's own network), without touching the file.
     public var outputOverride: OutputSettings?
-    /// Show edited at runtime (BPM, phasers started by cues): worth saving.
+    /// The operator edited the document since the last save.
     public private(set) var hasChanges = false
 
     public private(set) var clock = EffectClock()
     private var tapTempo = TapTempo()
-    private var playbacks: [UUID: Playback] = [:]
-    private var nextPriority = 1
-    private var flashStarted: Set<UUID> = []
-    private var markerFade: (from: [UUID: SpatialSnapshot], to: [UUID: SpatialSnapshot], start: Double, fade: Double, delay: Double)?
+    private var playback = PlaybackEngine()
     private var lastTick: Double?
     private var previousStates: [UUID: FixtureState] = [:]
     private var now = 0.0
@@ -46,21 +47,17 @@ public final class ShowRunner {
     public private(set) var lastBands = AudioBands()
 
     public init(show: Show = Show()) {
-        self.show = show
+        self.document = show
         selectedListID = show.cueLists.first?.id
     }
 
     /// Replaces the show and starts from a clean runtime (nothing playing, empty programmer).
     public func load(_ newShow: Show) {
-        show = newShow
-        playbacks = [:]
+        document = newShow
+        playback = PlaybackEngine()
         programmer.clear()
         selectionOrder = []
-        flashing = []
-        flashStarted = []
-        swapping = nil
-        flashPresets = []
-        markerFade = nil
+        held = HeldControls()
         output = []
         previousStates = [:]
         liveFX = LiveFX()
@@ -84,9 +81,9 @@ public final class ShowRunner {
     @discardableResult
     public func tick(time: Double, bands: AudioBands? = nil, externalKick: Bool? = nil) -> EngineInput {
         now = time
-        clock.advance(by: min(max(time - (lastTick ?? time), 0), 0.25), speed: speedMaster, bpm: show.bpm)
+        clock.advance(by: ShowClock.elapsed(from: lastTick ?? time, to: time), speed: speedMaster, bpm: show.bpm)
         lastTick = time
-        runMarkerFade(time: time)
+        playback.advanceMarkers(time: time)
 
         var audio: AudioReactor.Output?
         if let bands {
@@ -106,31 +103,12 @@ public final class ShowRunner {
 
     /// The engine input as of `time`, without advancing anything (the same snapshot Foton publishes).
     public func engineInput(time: Double, audio: AudioReactor.Output?) -> EngineInput {
-        let mixing = LiveMix.playbacks(Array(playbacks.values), audio: audio, flashing: flashing, swapping: swapping)
-        let pool = show.presetPool
-        var input = EngineInput()
-        input.refTime = time
-        input.seconds = clock.seconds
-        input.beats = clock.beats
-        input.secondsRate = speedMaster
-        input.beatsRate = speedMaster * show.bpm / 60
-        input.fixtures = show.fixtures
-        input.playbacks = mixing
-        input.programmer = programmer
-        input.presets = pool
-        input.phasers = LiveMix.phasers(show.phasers, audio: audio)
-        input.follows = show.follows
-        input.patterns = show.patterns
-        input.markers = show.markers
-        input.audio = audio
-        input.highlight = highlight ? selection : []
-        input.flashValues = LiveMix.flashValues(flashPresets, pool: pool)
-        input.liveFX = LiveMix.effects(liveFX, buildUp: nil, audioStrobe: audio?.strobe ?? false,
-                                       blinder: audio?.blinder ?? false)
-        input.grandMaster = grandMaster * (audio?.master ?? 1)
-        input.blackout = blackout
-        input.output = outputOverride ?? show.output
-        return input
+        let fx = LiveMix.effects(liveFX, buildUp: nil, audioStrobe: audio?.strobe ?? false,
+                                 blinder: audio?.blinder ?? false)
+        return playback.snapshot(show: document, time: time, clock: clock, speedMaster: speedMaster,
+                                 programmer: programmer, held: held, highlight: highlight ? selection : [],
+                                 effects: fx, audio: audio, grandMaster: grandMaster,
+                                 blackout: blackout, output: outputOverride ?? show.output)
     }
 
     /// Renders one frame right here (tests, previews). Live output goes through `LightEngine` instead.
@@ -143,103 +121,39 @@ public final class ShowRunner {
         return frame.frames
     }
 
-    private func runMarkerFade(time: Double) {
-        guard let mf = markerFade else { return }
-        let x = mf.fade > 0 ? min(max((time - mf.start - mf.delay) / mf.fade, 0), 1) : (time - mf.start >= mf.delay ? 1 : 0)
-        let p = x * x * (3 - 2 * x)
-        for (id, target) in mf.to {
-            guard let i = show.markers.firstIndex(where: { $0.id == id }), let from = mf.from[id] else { continue }
-            show.markers[i].spatial = from.interpolated(to: target, p)
-        }
-        if x >= 1 { markerFade = nil }
-    }
-
     // MARK: - Executors
 
-    /// Cue list by 1-based executor number (selected list if nil).
-    public func listID(number: Int?) -> UUID? {
-        guard let number else { return selectedListID ?? show.cueLists.first?.id }
-        return show.cueLists.indices.contains(number - 1) ? show.cueLists[number - 1].id : nil
-    }
-
-    public func cueIndex(of listID: UUID) -> Int? { playbacks[listID]?.cueIndex }
-    public func level(of listID: UUID) -> Double { playbacks[listID]?.level ?? 1 }
+    public func cueIndex(of listID: UUID) -> Int? { playback.cueIndex(of: listID) }
+    public func level(of listID: UUID) -> Double { playback.level(of: listID) }
 
     public func setLevel(of listID: UUID, _ value: Double) {
-        playbacks[listID, default: Playback(listID: listID)].level = min(max(value, 0), 1)
+        playback.setLevel(of: listID, value)
     }
 
-    /// Starts cue `index` of a list (same rules as Foton: tracking, presets resolved, markers and phasers).
+    private func performPlayback(_ command: PlaybackEngine.Command, list id: UUID?) {
+        guard let list = list(id),
+              playback.perform(command, list: list, show: document, output: output, time: now) else { return }
+        if case .off = command { return }
+        selectedListID = list.id
+    }
+
     public func fire(list listID: UUID, index: Int, fadeOverride: Double? = nil) {
-        guard let list = show.cueLists.first(where: { $0.id == listID }), list.cues.indices.contains(index) else { return }
-        var cue = list.cues[index]
-        if let fadeOverride {
-            cue.fade = fadeOverride
-            cue.delay = 0
-            cue.spread = 0
-            cue.featureTiming = [:]
+        performPlayback(.fire(index: index, fadeOverride: fadeOverride), list: listID)
+    }
+
+    public func go(list id: UUID?) { performPlayback(.go, list: id) }
+    public func back(list id: UUID?) { performPlayback(.back, list: id) }
+    public func off(list id: UUID?) { performPlayback(.off, list: id) }
+
+    public func setFlash(_ id: UUID, _ on: Bool) { pressExecutor(id, on: on, swap: false) }
+    public func setSwap(_ id: UUID, _ on: Bool) { pressExecutor(id, on: on, swap: true) }
+    public func setFlashPreset(_ id: UUID, _ on: Bool) { held.setPreset(id, on: on) }
+
+    private func pressExecutor(_ id: UUID, on: Bool, swap: Bool) {
+        let start = on && cueIndex(of: id) == nil && list(id)?.cues.isEmpty == false
+        if let command = held.press(id, on: on, swap: swap, startIfOff: start) {
+            performPlayback(command, list: id)
         }
-        let modes = show.modes
-        let target = LiveMix.target(of: list, upTo: index, show: show)
-        let visible = Dictionary(output.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
-        nextPriority += 1
-        playbacks[listID, default: Playback(listID: listID)]
-            .go(to: index, cue: cue, target: target, visible: visible, modes: modes, time: now, priority: nextPriority)
-
-        let markers = list.trackedMarkers(upTo: index)
-        if !markers.isEmpty {
-            let current = Dictionary(show.markers.map { ($0.id, $0.spatial) }, uniquingKeysWith: { a, _ in a })
-            let timing = cue.timing(for: .position)
-            markerFade = (current, markers, now, timing.fade, timing.delay)
-        }
-        let phasers = list.phaserStates(upTo: index, show.phasers)
-        if phasers != show.phasers { show.phasers = phasers }
-        selectedListID = listID
-    }
-
-    public func go(list id: UUID?) {
-        guard let list = list(id), !list.cues.isEmpty else { return }
-        let next = playbacks[list.id]?.cueIndex.map { ($0 + 1) % list.cues.count } ?? 0
-        fire(list: list.id, index: next)
-    }
-
-    public func back(list id: UUID?) {
-        guard let list = list(id), let index = playbacks[list.id]?.cueIndex, index > 0 else { return }
-        fire(list: list.id, index: index - 1)
-    }
-
-    public func off(list id: UUID?) {
-        guard let list = list(id) else { return }
-        playbacks[list.id]?.release()
-        let phasers = list.phaserStatesAfterOff(show.phasers)
-        if phasers != show.phasers { show.phasers = phasers }
-    }
-
-    public func setFlash(_ id: UUID, _ on: Bool) {
-        if on {
-            guard !flashing.contains(id) else { return }
-            flashing.insert(id)
-            if cueIndex(of: id) == nil, let list = list(id), !list.cues.isEmpty {
-                fire(list: id, index: 0, fadeOverride: 0)
-                flashStarted.insert(id)
-            }
-        } else {
-            flashing.remove(id)
-            if flashStarted.remove(id) != nil { off(list: id) }
-        }
-    }
-
-    public func setSwap(_ id: UUID, _ on: Bool) {
-        setFlash(id, on)
-        if on {
-            swapping = id
-        } else if swapping == id {
-            swapping = nil
-        }
-    }
-
-    public func setFlashPreset(_ id: UUID, _ on: Bool) {
-        if on { flashPresets.insert(id) } else { flashPresets.remove(id) }
     }
 
     private func list(_ id: UUID?) -> CueList? {
@@ -251,7 +165,8 @@ public final class ShowRunner {
 
     public func tap() {
         if let bpm = tapTempo.tap(at: now) {
-            show.bpm = (bpm * 10).rounded() / 10
+            playback.followTempo(nil)
+            document.bpm = (bpm * 10).rounded() / 10
             hasChanges = true
         }
         clock.alignBeat()
@@ -259,14 +174,15 @@ public final class ShowRunner {
 
     public func setBPM(_ bpm: Double) {
         guard bpm.isFinite else { return }
-        show.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
+        playback.followTempo(nil)
+        document.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
         hasChanges = true
     }
 
     /// Adopts an external tempo (Ableton Link session) without marking the show as edited.
     public func followTempo(_ bpm: Double) {
         guard bpm.isFinite else { return }
-        show.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
+        playback.followTempo(min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound))
     }
 
     /// Locks the beat clock to an external beat (Ableton Link), keeping the phase within a bar.
@@ -350,68 +266,21 @@ public final class ShowRunner {
 
     // MARK: - Remote actions
 
-    /// Runs the same actions Foton takes from OSC, MIDI or Companion (the iPad's controls send these).
-    public func perform(_ action: RemoteAction) {
-        switch action {
-        case .go(let list): go(list: listID(number: list))
-        case .back(let list): back(list: listID(number: list))
-        case .off(let list): off(list: listID(number: list))
-        case .gotoCue(let number, let list):
-            guard let id = listID(number: list), let index = self.list(id)?.index(ofNumber: number) else { return }
-            fire(list: id, index: index)
-        case .clear: clearProgrammer()
-        case .tap: tap()
-        case .setBPM(let bpm): setBPM(bpm)
-        case .blackout(let on): blackout = on ?? !blackout
-        case .highlight(let on): highlight = on ?? !highlight
-        case .master(let level): grandMaster = min(max(level, 0), 1)
-        case .level(let list, let level):
-            if let id = listID(number: list) { setLevel(of: id, level) }
-        case .preset(let feature, let number):
-            guard let group = FeatureGroup(number: feature) else { return }
-            let pool = show.presets(for: group)
-            if pool.indices.contains(number - 1) { applyPreset(pool[number - 1].id) }
-        case .group(let n):
-            if show.groups.indices.contains(n - 1) { selectGroup(show.groups[n - 1].id) }
-        case .flash(let list, let on):
-            if let id = listID(number: list) { setFlash(id, on) }
-        case .swap(let list, let on):
-            if let id = listID(number: list) { setSwap(id, on) }
-        case .strobe(let division): liveFX.strobe = division
-        case .blinder(let on): liveFX.blinder = on ?? !liveFX.blinder
-        case .chase(let division):
-            liveFX.chase = division
-            liveFX.chaseFixtures = division == nil ? [] : selectionOrder
-        case .pulse(let division): liveFX.pulse = division
-        case .sparkle(let division): liveFX.sparkle = division
-        case .kill(let on): liveFX.kill = on ?? !liveFX.kill
-        case .colorFlash(let color): liveFX.colorFlash = color
-        case .fxOff:
-            let duty = liveFX.strobeDuty
-            liveFX = LiveFX()
-            liveFX.strobeDuty = duty
-        case .speed(let value): speedMaster = min(max(value, 0), 2)
-        case .fixtureLevel(let number, let level):
-            if let f = show.fixtures.first(where: { $0.number == number }) { setIntensity(of: f.id, level) }
-        case .selectFixture(let number, let add):
-            guard let f = show.fixtures.first(where: { $0.number == number }) else { return }
-            if add, selectionOrder.contains(f.id) {
-                selectionOrder.removeAll { $0 == f.id }
-            } else {
-                select([f.id], add: add)
-            }
-        case .selectNone: selectionOrder = []
-        case .color(let r, let g, let b, let useWhite): setSelectionColor(RGB(r, g, b), useWhite: useWhite)
-        case .param(let id, let value): setParam(id, value)
-        case .nudge(let pan, let tilt): nudgeSelected(pan: pan, tilt: tilt)
-        case .position(let pan, let tilt): positionSelected(pan: pan, tilt: tilt)
-        case .mirror(let pan, let tilt):
-            mirrorPan = pan
-            mirrorTilt = tilt
-        // Editing the show (store, command line) stays in Foton on the Mac.
-        case .command, .storePreset, .subscribe, .ping: break
+    public func perform(_ command: ConsoleCommand) { dispatch(command) }
+    public var chaseOrder: [UUID] { selectionOrder }
+    public func recallPreset(_ id: UUID) { applyPreset(id) }
+    public func remoteSelect(_ id: UUID, add: Bool) {
+        if add, selectionOrder.contains(id) {
+            selectionOrder.removeAll { $0 == id }
+        } else {
+            select([id], add: add)
         }
     }
+    public func remoteSelectNone() { selectionOrder = [] }
+
+    // The local iPad host has no command line or preset recorder.
+    public func executeLine(_ line: String) {}
+    public func recordPreset(_ group: FeatureGroup) {}
 
     // MARK: - Editing (phasers, pixel patterns, patch)
 
@@ -420,7 +289,9 @@ public final class ShowRunner {
 
     /// Changes the show live (the engine picks it up on the next frame) and marks it for saving.
     public func edit(_ change: (inout Show) -> Void) {
-        change(&show)
+        var edited = show
+        change(&edited)
+        playback.commit(edited, to: &document)
         hasChanges = true
         revision &+= 1
     }
@@ -557,13 +428,8 @@ public final class ShowRunner {
         }
     }
 
-    /// Dimmer and color/beam channels of the selection by the remote's ids (`k:<kind>`).
-    private func setParam(_ id: String, _ value: Double) {
-        guard id.hasPrefix("k:"), let kind = ChannelKind(rawValue: String(id.dropFirst(2))) else { return }
-        let v = min(max(value, 0), 1)
-        program { p, f in
-            if f.mode.has(kind) { p.values[kind] = v }
-        }
+    public func visibleState(of fixture: Fixture) -> FixtureState {
+        output.first { $0.id == fixture.id }?.state ?? fixture.state
     }
 
     // MARK: - Status for the controls

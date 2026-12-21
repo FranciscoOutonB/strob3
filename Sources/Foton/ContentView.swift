@@ -134,6 +134,12 @@ struct OutputErrorBanner: View {
 
     var body: some View {
         let output = controller.show.output
+        if let error = controller.autosaveError {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .font(.callout).foregroundStyle(.white)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.85))
+        }
         if output.enabled || output.usbEnabled, let error = controller.outputError {
             HStack(spacing: 10) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -230,6 +236,7 @@ struct OutputSettingsView: View {
         @Bindable var controller = controller
         let output = controller.show.output
         Form {
+            Section("Rendimiento en vivo") { PerformanceMonitor() }
             OutputPresetsSection()
             Section("Red (Art-Net / sACN)") {
                 HStack {

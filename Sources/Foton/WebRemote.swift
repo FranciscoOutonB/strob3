@@ -92,7 +92,7 @@ final class WebRemote {
             return Self.http(200, "application/json", stateJSON())
         case "/api/show":
             // The whole show file, for Foton on the iPad ("Recibir de la Mac").
-            guard let controller, let data = try? ShowFile.encode(controller.show) else {
+            guard let controller, let data = try? ShowFile.encode(controller.document) else {
                 return Self.http(404, "text/plain", Data("Sin show".utf8))
             }
             return Self.http(200, "application/json", data, filename: controller.showName)

@@ -45,9 +45,7 @@ final class FotonP1M {
     ]
 
     /// One fader of the selection pages.
-    private enum Param: Equatable {
-        case kind(ChannelKind), pan, tilt, raw(String)
-    }
+    private typealias Param = ConsoleCommand.Parameter
 
     /// Every function the selected fixtures have, in fader order.
     private func params(_ c: ShowController) -> [Param] {
@@ -89,18 +87,6 @@ final class FotonP1M {
                 }
             }
             return (0, name, "")
-        }
-    }
-
-    private func write(_ param: Param, _ v: Double, _ c: ShowController) {
-        c.program { p, f in
-            switch param {
-            case .kind(let kind): if f.mode.has(kind) { p.values[kind] = v }
-            case .pan: if f.mode.has(.pan) { p.pan = (v - 0.5) * f.profile.panRange }
-            case .tilt: if f.mode.has(.tilt) { p.tilt = (v - 0.5) * f.profile.tiltRange }
-            case .raw(let name):
-                if f.mode.channels.contains(where: { $0.name == name }) { p.raw[name] = Int((v * 255).rounded()) }
-            }
         }
     }
 
@@ -158,10 +144,10 @@ final class FotonP1M {
     private func button(_ note: UInt8, _ down: Bool, _ c: ShowController) {
         // Held buttons: both edges matter.
         if (8..<16).contains(note) {
-            if !selectionPage, let l = list(Int(note) - 8, c) { c.setFlash(l.id, down) }
+            if !selectionPage, let l = list(Int(note) - 8, c) { c.execute(.flash(down), on: l.id) }
             return
         }
-        if note == P1M.Button.function(1) { c.liveFX.blinder = down; return }
+        if note == P1M.Button.function(1) { c.perform(.blinder(down)); return }
         guard down else { return }
         if let k = Self.pad.firstIndex(of: note) { pad(k, c); return }
         if selectionPage {
@@ -179,20 +165,20 @@ final class FotonP1M {
             }
         }
         switch note {
-        case 0..<8: if let l = list(Int(note), c) { c.go(list: l.id) }
-        case 16..<24: if let l = list(Int(note) - 16, c) { c.off(list: l.id) }
+        case 0..<8: if let l = list(Int(note), c) { c.execute(.go, on: l.id) }
+        case 16..<24: if let l = list(Int(note) - 16, c) { c.execute(.off, on: l.id) }
         case 24..<32: if let l = list(Int(note) - 24, c) { c.selectedListID = l.id }
         case P1M.Button.bankLeft: offset = max(0, offset - P1M.strips)
         case P1M.Button.bankRight:
             if offset + P1M.strips < lists(c).count { offset += P1M.strips } else { selectionPage = true; kindOffset = 0 }
-        case P1M.Button.play, P1M.Button.forward: c.go()
-        case P1M.Button.rewind: c.back()
-        case P1M.Button.stop: c.off()
+        case P1M.Button.play, P1M.Button.forward: c.perform(.go(list: nil))
+        case P1M.Button.rewind: c.perform(.back(list: nil))
+        case P1M.Button.stop: c.perform(.off(list: nil))
         case P1M.Button.record: c.perform(.clear)
-        case P1M.Button.function(0): c.blackout.toggle()
-        case P1M.Button.function(2): c.tap()
-        case P1M.Button.function(3): c.fxOff()
-        case P1M.Button.function(4): c.highlight.toggle()
+        case P1M.Button.function(0): c.perform(.blackout(nil))
+        case P1M.Button.function(2): c.perform(.tap)
+        case P1M.Button.function(3): c.perform(.fxOff)
+        case P1M.Button.function(4): c.perform(.highlight(nil))
         default: break
         }
     }
@@ -200,16 +186,15 @@ final class FotonP1M {
     private func pad(_ k: Int, _ c: ShowController) {
         switch k {
         case 0..<8:
-            let groups = c.show.groups
-            if groups.indices.contains(k) { c.selectGroup(groups[k].id, additive: false) }
+            c.perform(.group(k + 1))
         case 8..<12:
             let d = Self.strobes[k - 8]
-            c.setStrobe(c.liveFX.strobe == d ? nil : d)
+            c.perform(.strobe(c.liveFX.strobe == d ? nil : d))
         case 12..<15:
             let d = Self.chases[k - 12]
-            c.setChase(c.liveFX.chase == d ? nil : d)
+            c.perform(.chase(c.liveFX.chase == d ? nil : d))
         default:
-            c.fxOff()
+            c.perform(.fxOff)
         }
     }
 
@@ -218,12 +203,12 @@ final class FotonP1M {
         let kinds = selectionPage ? params(c) : []
         for (i, v) in pending {
             if i == P1M.masterFader {
-                c.grandMaster = Double(v)
+                c.perform(.master(Double(v)))
             } else if selectionPage {
                 guard kinds.indices.contains(kindOffset + i) else { continue }
-                write(kinds[kindOffset + i], Double(v), c)
+                c.setParameter(kinds[kindOffset + i], Double(v), perFixtureRange: true)
             } else if let l = list(i, c) {
-                c.setLevel(of: l.id, Double(v))
+                c.execute(.level(Double(v)), on: l.id)
             }
         }
         pending.removeAll()
