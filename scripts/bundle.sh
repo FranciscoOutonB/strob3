@@ -64,7 +64,15 @@ if [[ "$EXEC" == "Foton" && -f Vendor/AbletonLink/libabl_link.a && -z "${FOTON_N
   cp Vendor/AbletonLink/LICENSE.md "$APP/Contents/Resources/AbletonLink-LICENSE.md"
   WITH_LINK=1
 fi
-codesign --force --sign - "$APP"
+# STROB3_SIGN="Developer ID Application: …" signs for distribution (hardened runtime + timestamp, needed to
+# notarize with scripts/notarize.sh). Without it the app is signed ad hoc, for this Mac only.
+if [[ -n "${STROB3_SIGN:-}" ]]; then
+  codesign --force --options runtime --timestamp --entitlements scripts/STROB3.entitlements \
+    --sign "$STROB3_SIGN" "$APP"
+  codesign --verify --strict --deep "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
 echo "Listo: $APP"
 if [[ -n "$WITH_LINK" ]]; then
   echo "Incluye Ableton Link (GPLv2+). Se puede distribuir bajo la GPL con el código fuente de esta versión (ver LEGAL.md)."
