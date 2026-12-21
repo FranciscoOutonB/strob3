@@ -42,7 +42,7 @@ public struct RekordboxPDB: Sendable {
     public init(data: Data) throws {
         let b = [UInt8](data)
         let pageSize = Self.u32(b, 4), tableCount = Self.u32(b, 8)
-        guard pageSize >= 512, tableCount > 0, tableCount < 64, b.count >= 28 + tableCount * 16 else {
+        guard (512...65_536).contains(pageSize), tableCount > 0, tableCount < 64, b.count >= 28 + tableCount * 16 else {
             throw CocoaError(.fileReadCorruptFile)
         }
         var tables: [Int: (first: Int, last: Int)] = [:]
@@ -100,7 +100,8 @@ public struct RekordboxPDB: Sendable {
         var page = first
         var visited = Set<Int>()
         while visited.insert(page).inserted {
-            let p = page * pageSize
+            let (p, overflow) = page.multipliedReportingOverflow(by: pageSize)
+            guard !overflow, p >= 0 else { break }
             guard p + pageSize <= b.count else { break }
             let flags = b[p + 0x1B]
             if flags & 0x40 == 0 { // data page (not an index page)

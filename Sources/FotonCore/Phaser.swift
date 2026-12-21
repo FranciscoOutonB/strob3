@@ -350,8 +350,9 @@ public enum Composer {
                                phasers: [Phaser], follows: [FollowEffect] = [], patterns: [PixelEffect] = [],
                                markers: [UUID: Vec3],
                                time: Double, beats: Double = 0, previous: [UUID: FixtureState] = [:]) -> [Fixture] {
-        var output = base.map { programmer.applied(to: $0, presets: presets) }
+        var output = programmer.isEmpty ? base : base.map { programmer.applied(to: $0, presets: presets) }
         var index: [UUID: Int] = [:]
+        index.reserveCapacity(output.count)
         for (i, f) in output.enumerated() { index[f.id] = i }
 
         for i in output.indices {

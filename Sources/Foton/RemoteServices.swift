@@ -2,7 +2,6 @@ import CoreMIDI
 import Foundation
 import FotonCore
 import Observation
-import SystemConfiguration
 #if canImport(Darwin)
 import Darwin
 #endif
@@ -40,6 +39,30 @@ final class RemoteControl {
         midiMap.mappings.first { $0.target == target }?.trigger
     }
     private(set) var oscError: String?
+    /// Which devices may control the show over OSC (approved on this Mac).
+    var oscAccess = RemoteControl.loadAccess() {
+        didSet {
+            guard oscAccess != oldValue else { return }
+            if let data = try? JSONEncoder().encode(oscAccess) { UserDefaults.standard.set(data, forKey: "oscAccess") }
+            // Drop feedback to anyone no longer allowed.
+            subscribers = subscribers.filter { oscAccess.allowed.contains(Self.ip($0.key)) || OSCAccess.isLocal(Self.ip($0.key)) || !oscAccess.requireApproval }
+            clients = subscribers.keys.sorted()
+        }
+    }
+
+    private static func loadAccess() -> OSCAccess {
+        guard let data = UserDefaults.standard.data(forKey: "oscAccess"),
+              let access = try? JSONDecoder().decode(OSCAccess.self, from: data) else { return OSCAccess() }
+        return access
+    }
+
+    /// "192.168.1.20:9000" → "192.168.1.20"
+    static func ip(_ endpoint: String) -> String {
+        endpoint.split(separator: ":").dropLast().joined(separator: ":")
+    }
+
+    /// Most OSC clients that get feedback.
+    static let maxSubscribers = 32
     private(set) var lastActivity: String?
     private(set) var clients: [String] = []
     private(set) var midiSources: [String] = []
@@ -48,13 +71,21 @@ final class RemoteControl {
     /// Bonjour ad so the iPad remote finds Foton without typing an address.
     @ObservationIgnored private var bonjour: NetService?
     static let bonjourType = "_foton-osc._udp."
-    /// "Foton · MacBook de…" / "Foton Dev · …": the app name tells two instances on one Mac apart.
+    /// "STROB3 · MacBook de…" / "STROB3 Dev · …": the app name tells two instances on one Mac apart.
     /// The computer name comes from local config (no DNS lookup, unlike Host.current()).
+    /// The computer's name usually carries its owner's ("MacBook de Ana"), so the ad uses a short random id
+    /// instead; the operator can see it in Ajustes to tell two Macs apart.
     static var bonjourName: String {
-        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Foton"
-        guard let computer = SCDynamicStoreCopyComputerName(nil, nil) as String? else { return app }
-        return String("\(app) · \(computer)".prefix(63))
+        let app = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "STROB3"
+        return "\(app) · \(bonjourID)"
     }
+
+    static let bonjourID: String = {
+        if let id = UserDefaults.standard.string(forKey: "bonjourID"), !id.isEmpty { return id }
+        let id = String(UUID().uuidString.prefix(4))
+        UserDefaults.standard.set(id, forKey: "bonjourID")
+        return id
+    }()
     /// Bands from the R3NE Bands plugin, filled on the OSC queue (see restartOSC).
     @ObservationIgnored nonisolated let oscBands = OSCBandsInput()
     @ObservationIgnored private let midi = MIDIInput()
@@ -80,16 +111,29 @@ final class RemoteControl {
         restartOSC()
         midi.setEnabled(midiEnabled)
         web.controller = controller
-        web.setEnabled(webEnabled, port: webPort)
+        web.setEnabled(webEnabled, port: webPort, key: webKey)
     }
 
     // MARK: Web remote
 
     var webEnabled = UserDefaults.standard.bool(forKey: "webEnabled") {
-        didSet { UserDefaults.standard.set(webEnabled, forKey: "webEnabled"); web.setEnabled(webEnabled, port: webPort) }
+        didSet { UserDefaults.standard.set(webEnabled, forKey: "webEnabled"); web.setEnabled(webEnabled, port: webPort, key: webKey) }
     }
     var webPort = UserDefaults.standard.object(forKey: "webPort") as? Int ?? 8080 {
-        didSet { UserDefaults.standard.set(webPort, forKey: "webPort"); web.setEnabled(webEnabled, port: webPort) }
+        didSet { UserDefaults.standard.set(webPort, forKey: "webPort"); web.setEnabled(webEnabled, port: webPort, key: webKey) }
+    }
+    /// Secret in the control page's link: without it, nobody else on the venue's network can run the show.
+    var webKey = UserDefaults.standard.string(forKey: "webKey").flatMap { $0.count >= 8 ? $0 : nil } ?? RemoteControl.newWebKey() {
+        didSet { UserDefaults.standard.set(webKey, forKey: "webKey"); web.setEnabled(webEnabled, port: webPort, key: webKey) }
+    }
+
+    /// 10 characters from an alphabet without look-alikes (~50 bits): easy to read off the screen, hard to guess.
+    static func newWebKey() -> String {
+        let alphabet = Array("abcdefghjkmnpqrstuvwxyz23456789")
+        var generator = SystemRandomNumberGenerator()
+        let key = String((0..<10).map { _ in alphabet.randomElement(using: &generator)! })
+        UserDefaults.standard.set(key, forKey: "webKey")
+        return key
     }
     @ObservationIgnored let web = WebRemote()
 
@@ -162,7 +206,17 @@ final class RemoteControl {
 
     private func received(_ messages: [OSCMessage], from sender: sockaddr_in) {
         let key = OSCServer.describe(sender)
+        let ip = Self.ip(key)
+        let before = oscAccess.pending
+        switch oscAccess.decide(ip) {
+        case .allow: break
+        case .pending:
+            if oscAccess.pending != before { lastActivity = "OSC: \(ip) pide permiso para controlar el show" }
+            return
+        case .deny: return
+        }
         let isNew = subscribers[key] == nil
+        guard !isNew || subscribers.count < Self.maxSubscribers else { return }
         subscribers[key] = (sender, Date())
         if isNew {
             clients = subscribers.keys.sorted()
@@ -229,62 +283,12 @@ final class RemoteControl {
     }
 }
 
-extension ShowController {
-    /// Runs an action coming from OSC, MIDI or Companion.
-    func perform(_ action: RemoteAction) {
-        switch action {
-        case .go(let list): go(list: listID(number: list))
-        case .back(let list): back(list: listID(number: list))
-        case .off(let list): off(list: listID(number: list))
-        case .gotoCue(let number, let list):
-            guard let id = listID(number: list), let index = self.list(id)?.index(ofNumber: number) else { return }
-            fire(list: id, index: index)
-        case .clear: clearProgrammer()
-        case .tap: tap()
-        case .setBPM(let bpm): setBPM(bpm)
-        case .blackout(let on): blackout = on ?? !blackout
-        case .highlight(let on): highlight = on ?? !highlight
-        case .master(let level): grandMaster = level
-        case .level(let list, let level):
-            if let id = listID(number: list) { setLevel(of: id, level) }
-        case .preset(let feature, let number):
-            guard let group = FeatureGroup(number: feature) else { return }
-            let pool = show.presets(for: group)
-            if pool.indices.contains(number - 1) { applyPreset(pool[number - 1].id) }
-        case .group(let n):
-            let groups = show.groups
-            if groups.indices.contains(n - 1) { selectGroup(groups[n - 1].id, additive: false) }
-        case .command(let line): runCommand(line)
-        case .flash(let list, let on):
-            if let id = listID(number: list) { setFlash(id, on) }
-        case .swap(let list, let on):
-            if let id = listID(number: list) { setSwap(id, on) }
-        case .strobe(let division): setStrobe(division)
-        case .blinder(let on): liveFX.blinder = on ?? !liveFX.blinder
-        case .chase(let division): setChase(division)
-        case .pulse(let division): liveFX.pulse = division
-        case .sparkle(let division): liveFX.sparkle = division
-        case .kill(let on): liveFX.kill = on ?? !liveFX.kill
-        case .colorFlash(let color): liveFX.colorFlash = color
-        case .fxOff: fxOff()
-        case .speed(let value): speedMaster = min(max(value, 0), 2)
-        case .fixtureLevel(let number, let level):
-            if let f = show.fixtures.first(where: { $0.number == number }) { setIntensity(of: f.id, level) }
-        case .selectFixture(let number, let add):
-            if let f = show.fixtures.first(where: { $0.number == number }) { remoteSelect(f.id, add: add) }
-        case .selectNone: remoteSelectNone()
-        case .param(let id, let value): setRemoteParam(id, value)
-        case .nudge(let pan, let tilt): nudgeSelected(pan: pan, tilt: tilt)
-        case .position(let pan, let tilt): positionSelected(pan: pan, tilt: tilt)
-        case .color(let r, let g, let b, let useWhite): setSelectionColor(RGB(r, g, b), useWhite: useWhite)
-        case .storePreset(let feature):
-            if let group = FeatureGroup(number: feature) { _ = storePreset(group) }
-        case .mirror(let pan, let tilt):
-            mirrorPan = pan
-            mirrorTilt = tilt
-        case .subscribe, .ping: break
-        }
-    }
+extension ShowController: @preconcurrency ConsoleTarget {
+    func perform(_ command: ConsoleCommand) { dispatch(command) }
+    var chaseOrder: [UUID] { fxGroups.isEmpty ? selectionOrder : [] }
+    func recallPreset(_ id: UUID) { _ = applyPreset(id) }
+    func executeLine(_ line: String) { runCommand(line) }
+    func recordPreset(_ group: FeatureGroup) { _ = storePreset(group) }
 
     /// Snapshot for OSC feedback.
     func remoteStatus() -> RemoteStatus {
@@ -293,6 +297,7 @@ extension ShowController {
         s.show = showName
         s.timecode = timecode
         s.webPort = remote.webEnabled ? remote.webPort : 0
+        s.webKey = remote.webEnabled ? remote.webKey : ""
         s.bpm = current.bpm
         s.master = grandMaster
         s.blackout = blackout
@@ -415,29 +420,7 @@ extension ShowController {
         return params
     }
 
-    /// Sets a selection control from the remote (same edits the inspector makes).
-    func setRemoteParam(_ id: String, _ value: Double) {
-        let v = min(max(value, 0), 1)
-        if id.hasPrefix("k:"), let kind = ChannelKind(rawValue: String(id.dropFirst(2))) {
-            program { p, _ in p.values[kind] = v }
-        } else if id == "pan" || id == "tilt" {
-            guard let first = selectedFixtures.first else { return }
-            let span = max(id == "pan" ? first.profile.panRange : first.profile.tiltRange, 0.001)
-            let degrees = v * span - span / 2
-            let shown = Dictionary(selectedFixtures.compactMap { f in programmedFixture(f.id).map { (f.id, $0) } },
-                                   uniquingKeysWith: { a, _ in a })
-            program { p, f in
-                // Freeze the other axis where it is so the head doesn't jump.
-                if let s = shown[f.id] {
-                    if p.pan == nil { p.pan = s.state.pan }
-                    if p.tilt == nil { p.tilt = s.state.tilt }
-                }
-                p.follow = Follow.none
-                if id == "pan" { p.pan = degrees } else { p.tilt = degrees }
-            }
-        } else if id.hasPrefix("raw:") {
-            let name = String(id.dropFirst(4))
-            program { p, _ in p.raw[name] = Int((v * 255).rounded()) }
-        }
+    func visibleState(of fixture: Fixture) -> FixtureState {
+        programmedFixture(fixture.id)?.state ?? fixture.state
     }
 }

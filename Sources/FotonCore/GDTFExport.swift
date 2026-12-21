@@ -296,7 +296,7 @@ public enum GDTFExport {
         x += """
             </DMXModes>
             <Revisions>
-              <Revision Text="Foton" Date="\(ISO8601DateFormatter().string(from: Date()))" UserID="0"/>
+              <Revision Text="STROB3" Date="\(ISO8601DateFormatter().string(from: Date()))" UserID="0"/>
             </Revisions>
             <FTPresets/>
             <Protocols/>

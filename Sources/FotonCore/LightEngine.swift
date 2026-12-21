@@ -1,4 +1,5 @@
 import Foundation
+import FotonTiming
 import os
 
 /// Everything the engine needs to compute a frame, as the main thread last saw it.
@@ -20,6 +21,7 @@ public struct EngineInput: Sendable {
     public var follows: [FollowEffect] = []
     public var patterns: [PixelEffect] = []
     public var markers: [Marker] = []
+    public var markerFade: MarkerFade?
     public var audio: AudioReactor.Output?
     public var highlight: Set<UUID> = []
     /// Presets held by their Flash buttons, already resolved to values per fixture.
@@ -53,70 +55,84 @@ public struct EngineOutput: Sendable {
 public final class LightEngine: @unchecked Sendable {
     private let queue = DispatchQueue(label: "foton.engine", qos: .userInteractive)
     private var timer: DispatchSourceTimer?
-    private var lock = os_unfair_lock()
+    private let lock = OSAllocatedUnfairLock()
+    private var meter = FrameMeter(rate: 40)
+    private var renderTiming: FrameMetrics?
+    public var performance: FrameMetrics? {
+        lock.withLock { renderTiming }?.current(at: showClock.now)
+    }
     private var input = EngineInput()
     private var hasInput = false
     private var result = EngineOutput()
     /// Last output states, for the effects that ease from where they were (engine thread only).
     private var previous: [UUID: FixtureState] = [:]
     private let pump: OutputPump
-    private let startTime: Date
+    private let showClock: ShowClock
 
-    public init(pump: OutputPump, startTime: Date) {
+    public init(pump: OutputPump, clock: ShowClock) {
         self.pump = pump
-        self.startTime = startTime
+        self.showClock = clock
     }
 
     public func start(rate: Double) {
-        guard timer == nil else { return }
+        guard timer == nil, rate.isFinite, rate > 0 else { return }
+        meter = FrameMeter(rate: rate)
         let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
         t.schedule(deadline: .now(), repeating: 1 / rate, leeway: .milliseconds(1))
-        t.setEventHandler { [weak self] in self?.step() }
+        t.setEventHandler { [weak self] in self?.renderFrame() }
         t.resume()
         timer = t
     }
 
     /// Main thread: the state to render from now on.
     public func publish(_ newInput: EngineInput) {
-        os_unfair_lock_lock(&lock)
+        lock.lock()
         input = newInput
         hasInput = true
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
     }
 
     /// Main thread: the latest frame computed.
     public var latest: EngineOutput {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
+        lock.lock()
+        defer { lock.unlock() }
         return result
     }
 
-    /// Computes one frame now (also used by tests and right after loading a show).
-    public func step() {
-        os_unfair_lock_lock(&lock)
+    /// A synchronous preview or test frame shares the same serialization as timer ticks.
+    public func step() { queue.sync { renderFrame() } }
+
+    /// Only the engine queue mutates timing and previous states.
+    private func renderFrame() {
+        lock.lock()
         let input = input, ready = hasInput
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
         guard ready else { return }
 
-        let time = Date().timeIntervalSince(startTime)
+        let time = showClock.now
         // Never extrapolate far: if the main thread is gone for long, effects hold rather than race.
-        let dt = min(max(time - input.refTime, 0), 2)
+        let dt = ShowClock.elapsed(from: input.refTime, to: time)
         let frame = Self.compute(input, time: time, seconds: input.seconds + dt * input.secondsRate,
                                  beats: input.beats + dt * input.beatsRate, previous: previous)
         previous = Dictionary(frame.composed.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
         pump.publish(frame.frames, settings: input.output)
+        meter.record(at: time, duration: showClock.now - time)
 
-        os_unfair_lock_lock(&lock)
+        lock.lock()
+        renderTiming = meter.latest
         result = EngineOutput(mixed: frame.mixed, composed: frame.composed, frames: frame.frames, serial: result.serial &+ 1)
-        os_unfair_lock_unlock(&lock)
+        lock.unlock()
     }
 
     /// Playbacks → programmer → aiming → phasers → audio → highlight → held presets and live FX → links → DMX.
     public static func compute(_ input: EngineInput, time: Double, seconds: Double, beats: Double,
                                previous: [UUID: FixtureState]) -> (mixed: [Fixture], composed: [Fixture], frames: [Int: [UInt8]]) {
         let mixed = Mixer.mix(input.fixtures, playbacks: input.playbacks, time: time)
-        let markers = Dictionary(input.markers.map { ($0.id, $0.spatial.position(time: seconds)) },
-                                 uniquingKeysWith: { a, _ in a })
+        let progress = input.markerFade?.progress(at: time) ?? 0
+        let markers = Dictionary(input.markers.map { marker in
+            let spatial = input.markerFade?.spatial(for: marker, progress: progress) ?? marker.spatial
+            return (marker.id, spatial.position(time: seconds))
+        }, uniquingKeysWith: { a, _ in a })
         var composed = Composer.compose(base: mixed, programmer: input.programmer, presets: input.presets,
                                         phasers: input.phasers, follows: input.follows, patterns: input.patterns,
                                         markers: markers, time: seconds, beats: beats, previous: previous)
@@ -139,62 +155,6 @@ public final class LightEngine: @unchecked Sendable {
         FixtureLinks.apply(&composed)
         let frames = DMXRenderer.render(composed, grandMaster: input.grandMaster, blackout: input.blackout)
         return (mixed, composed, frames)
-    }
-}
-
-/// Sends DMX from its own high-priority thread at a fixed rate, whatever the UI is doing.
-/// The engine only publishes its latest frame; the pump never waits for one. If the engine is late
-/// (a heavy redraw, a modal dialog), the last frame is sent again, so the output never stops.
-public final class OutputPump: @unchecked Sendable {
-    private let output = DMXOutput()
-    private let queue = DispatchQueue(label: "foton.dmx-output", qos: .userInteractive)
-    private var timer: DispatchSourceTimer?
-    private var lock = os_unfair_lock()
-    private var frames: [Int: [UInt8]] = [:]
-    private var settings = OutputSettings()
-    private var errorText: String?
-    private var sent = 0
-
-    public var onError: (@Sendable (String?) -> Void)?
-
-    public init() {}
-
-    public func start(rate: Double) {
-        guard timer == nil else { return }
-        let t = DispatchSource.makeTimerSource(flags: .strict, queue: queue)
-        t.schedule(deadline: .now(), repeating: 1 / rate, leeway: .milliseconds(1))
-        t.setEventHandler { [weak self] in self?.pump() }
-        t.resume()
-        timer = t
-    }
-
-    /// Called by the engine each frame; cheap and never blocks on the network.
-    public func publish(_ frames: [Int: [UInt8]], settings: OutputSettings) {
-        os_unfair_lock_lock(&lock)
-        self.frames = frames
-        self.settings = settings
-        os_unfair_lock_unlock(&lock)
-    }
-
-    /// Frames sent so far (for an activity light).
-    public var framesSent: Int {
-        os_unfair_lock_lock(&lock)
-        defer { os_unfair_lock_unlock(&lock) }
-        return sent
-    }
-
-    private func pump() {
-        os_unfair_lock_lock(&lock)
-        let frames = frames, settings = settings
-        os_unfair_lock_unlock(&lock)
-        output.send(frames: frames, settings: settings)
-        os_unfair_lock_lock(&lock)
-        sent &+= 1
-        os_unfair_lock_unlock(&lock)
-        if output.lastError != errorText {
-            errorText = output.lastError
-            onError?(errorText)
-        }
     }
 }
 

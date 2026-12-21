@@ -1,10 +1,15 @@
 // Foton para iPad.
 //
-// Ableton Link (GPLv2+) entra solo si su SDK para iOS está en Vendor/AbletonLink-iOS (fuera de git, como en la Mac:
-// ver LEGAL.md). Ese folder lleva libabl_link.a compilada para iOS/simulador, abl_link.h, module.modulemap
-// (module CAbletonLink) y un Link.xcconfig con las rutas, por ejemplo:
-//   SWIFT_INCLUDE_PATHS = $(inherited) $(PROJECT_DIR)/../Vendor/AbletonLink-iOS
-//   LIBRARY_SEARCH_PATHS = $(inherited) $(PROJECT_DIR)/../Vendor/AbletonLink-iOS
-//   OTHER_LDFLAGS = $(inherited) -labl_link -lc++
-// Sin ese archivo, la app compila sin Link.
-#include? "../Vendor/AbletonLink-iOS/Link.xcconfig"
+// Ableton Link entra con LinkKit, el SDK de Ableton para iOS (licencia propia de Ableton, no GPL: se puede publicar
+// en la App Store). Su licencia no deja redistribuir el SDK, así que vive fuera de git: ./scripts/linkkit.sh lo baja a
+// Vendor/LinkKit y escribe este xcconfig. Sin él, la app compila sin Link.
+#include? "../Vendor/LinkKit/LinkKit.xcconfig"
+
+// La fase «LinkKit y licencias» copia LinkKitResources.bundle y verifica que no entre código GPL de Link.
+ENABLE_USER_SCRIPT_SANDBOXING = NO
+
+// Signing. Without Local.xcconfig the app builds for the simulator ("Sign to Run Locally"). To run it on your
+// own iPad, copy Local.xcconfig.example to Local.xcconfig (ignored by git) and put your team and bundle id there.
+PRODUCT_BUNDLE_IDENTIFIER = com.fran.fotonremote
+DEVELOPMENT_TEAM =
+#include? "Local.xcconfig"

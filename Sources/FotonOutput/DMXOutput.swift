@@ -200,10 +200,19 @@ public enum DMXPacket {
     }
 }
 
-/// Minimal UDP sender with broadcast enabled (Network.framework doesn't do broadcast well).
-public final class UDPSender: @unchecked Sendable {
+protocol DatagramOutput: AnyObject {
+    var lastErrno: Int32 { get }
+    func bind(to name: String?) -> Bool
+    func send(_ bytes: [UInt8], host: String, port: UInt16) -> Bool
+}
+
+/// Minimal UDP sender with broadcast enabled.
+public final class UDPSender: DatagramOutput, @unchecked Sendable {
     private let fd: Int32
+    private var bindingValid = true
     public private(set) var boundInterface: String?
+    /// errno of the last failed send (EINVAL for an address that isn't an IPv4), 0 after a good one.
+    public private(set) var lastErrno: Int32 = 0
 
     /// - Parameter sourcePort: local port to send from. Art-Net nodes expect 6454 (some drop anything else);
     ///   shared with other Art-Net software through SO_REUSEPORT. Falls back to any port if it can't be bound.
@@ -226,6 +235,9 @@ public final class UDPSender: @unchecked Sendable {
         }
         var ttl: UInt8 = 8
         setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, socklen_t(MemoryLayout<UInt8>.size))
+        // Never block the output thread on a full buffer or a flaky interface: a frame that can't go now is
+        // dropped (the next one carries the same state 25 ms later).
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK)
     }
 
     deinit { close(fd) }
@@ -233,15 +245,17 @@ public final class UDPSender: @unchecked Sendable {
     /// Forces packets (unicast, broadcast and multicast) out of `name`; nil restores system routing.
     @discardableResult
     public func bind(to name: String?) -> Bool {
-        guard name != boundInterface else { return true }
+        guard !bindingValid || name != boundInterface else { return true }
         var index: UInt32 = name.map { if_nametoindex($0) } ?? 0
         guard name == nil || index != 0 else { return false }
-        setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size))
+        bindingValid = false
+        guard setsockopt(fd, IPPROTO_IP, IP_BOUND_IF, &index, socklen_t(MemoryLayout<UInt32>.size)) == 0 else { return false }
         var mcast = in_addr(s_addr: INADDR_ANY)
         if let name, let iface = NetworkInterface.list().first(where: { $0.name == name }) {
             inet_pton(AF_INET, iface.address, &mcast)
         }
-        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mcast, socklen_t(MemoryLayout<in_addr>.size))
+        guard setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &mcast, socklen_t(MemoryLayout<in_addr>.size)) == 0 else { return false }
+        bindingValid = true
         boundInterface = name
         return true
     }
@@ -252,7 +266,10 @@ public final class UDPSender: @unchecked Sendable {
         addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = port.bigEndian
-        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else { return false }
+        guard inet_pton(AF_INET, host, &addr.sin_addr) == 1 else {
+            lastErrno = EINVAL
+            return false
+        }
         let sent = bytes.withUnsafeBytes { buf in
             withUnsafePointer(to: &addr) { ptr in
                 ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) {
@@ -260,7 +277,15 @@ public final class UDPSender: @unchecked Sendable {
                 }
             }
         }
-        return sent == bytes.count
+        if sent == bytes.count {
+            lastErrno = 0
+            return true
+        }
+        let code = errno
+        // A full buffer is momentary: the frame is dropped, it isn't an error to show.
+        lastErrno = code
+        if code == EAGAIN || code == ENOBUFS { return true }
+        return false
     }
 }
 
@@ -320,54 +345,121 @@ public final class EnttecProOutput: @unchecked Sendable {
     }
 }
 
+protocol FrameOutput: Sendable {
+    var lastError: String? { get }
+    func send(frames: [Int: [UInt8]], settings: OutputSettings) -> DMXOutput.Result
+}
+
 /// Sends rendered frames over the network and/or a USB interface. Call `send` from a single serial queue.
-public final class DMXOutput: @unchecked Sendable {
+public final class DMXOutput: FrameOutput, @unchecked Sendable {
     /// Sends from an ephemeral port: binding 6454 here would swallow the nodes' unicast replies to ArtPoll.
-    private let udp = UDPSender()
+    private var udp: (any DatagramOutput)?
+    private let openSocket: () -> (any DatagramOutput)?
+    private let uptime: () -> Double
+    private var retry: (interface: String?, deadline: Double, message: String)?
     private var usb: EnttecProOutput?
     private var sequence: UInt8 = 0
     private let cid: [UInt8] = withUnsafeBytes(of: UUID().uuid) { Array($0) }
     public private(set) var lastError: String?
 
-    public init() {}
-
-    public func send(frames: [Int: [UInt8]], settings: OutputSettings) {
-        var errors: [String] = []
-        sendNetwork(frames, settings, &errors)
-        sendUSB(frames, settings, &errors)
-        lastError = errors.isEmpty ? nil : errors.joined(separator: " · ")
+    public convenience init() {
+        self.init(openSocket: { UDPSender() }, uptime: { ProcessInfo.processInfo.systemUptime })
     }
 
-    private func sendNetwork(_ frames: [Int: [UInt8]], _ settings: OutputSettings, _ errors: inout [String]) {
-        guard settings.enabled, let udp else { return }
-        if !udp.bind(to: settings.interface) {
-            errors.append("La interfaz \(settings.interface ?? "") no existe")
-            return
+    init(openSocket: @escaping () -> (any DatagramOutput)?, uptime: @escaping () -> Double) {
+        self.openSocket = openSocket
+        self.uptime = uptime
+    }
+
+    public enum Result: Sendable { case idle, sent, dropped, failed }
+
+    /// A frame succeeds only when all requested local writes succeed.
+    @discardableResult
+    public func send(frames: [Int: [UInt8]], settings: OutputSettings) -> Result {
+        var errors: [String] = []
+        let network = sendNetwork(frames, settings, &errors)
+        sendUSB(frames, settings, &errors)
+        lastError = errors.isEmpty ? nil : errors.joined(separator: " · ")
+        if !errors.isEmpty { return .failed }
+        if case .idle = network, settings.usbEnabled { return .sent }
+        return network
+    }
+
+    private func sendNetwork(_ frames: [Int: [UInt8]], _ settings: OutputSettings, _ errors: inout [String]) -> Result {
+        guard settings.enabled, !frames.isEmpty else { return .idle }
+        if let retry, retry.interface == settings.interface, uptime() < retry.deadline {
+            errors.append(retry.message)
+            return .failed
+        }
+        retry = nil
+        if udp == nil { udp = openSocket() }
+        guard let udp, udp.bind(to: settings.interface) else {
+            let message = udp == nil ? "No se pudo abrir la salida UDP"
+                : "No se pudo usar la interfaz " + (settings.interface ?? "del sistema")
+            self.udp = nil
+            retry = (settings.interface, uptime() + 1, message)
+            errors.append(message)
+            return .failed
         }
         sequence = sequence &+ 1
         if settings.proto == .sACN, sequence == 0 { sequence = 1 } // 0 is valid but some receivers dislike it
+        var dropped = false
         var ok = true
+        var failure: Int32 = 0
         for (universe, data) in frames {
             switch settings.proto {
             case .artNet:
                 let packet = DMXPacket.artDmx(universe: max(0, universe - 1 + settings.artNetOffset), sequence: sequence, data: data)
-                ok = udp.send(packet, host: settings.host(for: universe), port: 6454) && ok
+                if !udp.send(packet, host: settings.host(for: universe), port: 6454) { ok = false; failure = udp.lastErrno }
             case .sACN:
                 let packet = DMXPacket.sacn(universe: universe, sequence: sequence, priority: settings.sacnPriority,
-                                            cid: cid, sourceName: "Foton", data: data)
+                                            cid: cid, sourceName: "STROB3", data: data)
                 let routed = settings.host(for: universe)
                 let host = routed.isEmpty || routed == "255.255.255.255"
                     ? DMXPacket.sacnMulticastAddress(universe: universe) : routed
-                ok = udp.send(packet, host: host, port: 5568) && ok
+                if !udp.send(packet, host: host, port: 5568) { ok = false; failure = udp.lastErrno }
+            }
+            switch udp.lastErrno {
+            case EAGAIN, ENOBUFS: dropped = true
+            case ENETDOWN, EADDRNOTAVAIL, ENXIO, EBADF, ENOTSOCK:
+                // Finish the other routes with the local reference, then rebind next frame.
+                self.udp = nil
+            default: break
             }
         }
-        if !ok { errors.append("Red: \(String(cString: strerror(errno)))") }
+        if !ok {
+            errors.append(Self.describe(networkError: failure))
+            return .failed
+        }
+        return dropped ? .dropped : .sent
+    }
+
+    /// Marks errors the operator fixes in macOS's Local Network privacy setting.
+    public static let localNetworkHint = "Red local"
+
+    /// What a failed send means, in words an operator can act on.
+    public static func describe(networkError code: Int32) -> String {
+        switch code {
+        case EHOSTUNREACH, EPERM, EACCES:
+            "macOS no deja salir a la red. Permite STROB3 en Ajustes del Sistema › Privacidad y seguridad › \(localNetworkHint)."
+        case ENETUNREACH, ENETDOWN:
+            "No hay red: conecta el cable o el Wi‑Fi de la red de luces, o elige otra interfaz."
+        case EADDRNOTAVAIL:
+            "La interfaz elegida no tiene dirección IP. Revisa el cable o elige otra interfaz."
+        case EINVAL:
+            "La dirección de destino no es una IP válida. Revisa la configuración de salida."
+        case 0:
+            "No se pudo enviar por la red."
+        default:
+            "Red: \(String(cString: strerror(code)))"
+        }
     }
 
     private func sendUSB(_ frames: [Int: [UInt8]], _ settings: OutputSettings, _ errors: inout [String]) {
         guard settings.usbEnabled, let path = settings.usbDevice else {
             usb?.close()
             usb = nil
+            if settings.usbEnabled { errors.append("USB: selecciona un dispositivo") }
             return
         }
         if usb?.path != path {

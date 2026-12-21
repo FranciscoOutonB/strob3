@@ -25,6 +25,8 @@ enum Run {
         var http = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/design")!)
         http.httpMethod = "POST"
         http.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        // STROB3 writes this file when it starts; only this user can read it.
+        if let token = DesignToken.read() { http.setValue(token, forHTTPHeaderField: "X-Design-Token") }
         http.httpBody = try JSONSerialization.data(withJSONObject: request)
         http.timeoutInterval = 10
         let done = DispatchSemaphore(value: 0)
@@ -48,14 +50,13 @@ enum Run {
 
     static func applyToFile(_ request: [String: Any], path: String) throws -> [String: Any] {
         let url = URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        var show = try JSONDecoder().decode(Show.self, from: Data(contentsOf: url))
+        let show = try ShowFile.decode(Data(contentsOf: url))
         var seen = Set<String>()
         let library = (BuiltInLibrary.profiles + show.library).filter { seen.insert($0.id).inserted }
-        var result = try DesignOps.apply(request, to: &show, library: library)
-        if let op = request["op"] as? String, !DesignOps.readOnly.contains(op) {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-            try encoder.encode(show).write(to: url, options: .atomic)
+        let change = try ConsoleCommand.Design(request).apply(to: show, library: library)
+        var result = change.response
+        if let edited = change.edited {
+            try ShowFile.encode(edited).write(to: url, options: .atomic)
             result["file"] = url.path
         }
         return result

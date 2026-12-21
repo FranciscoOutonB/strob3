@@ -18,12 +18,14 @@ let package = Package(
         .library(name: "FotonCore", targets: ["FotonCore"]),
     ],
     targets: [
-        .target(name: "FotonCore"),
+        .target(name: "FotonTiming"),
+        .target(name: "FotonOutput", dependencies: ["FotonTiming"]),
+        .target(name: "FotonCore", dependencies: ["FotonTiming", "FotonOutput"]),
         .executableTarget(name: "Foton", dependencies: ["FotonCore"] + (hasLink ? ["CAbletonLink"] : []),
                           linkerSettings: hasLink ? [.unsafeFlags(["-L", linkDir])] : []),
         .executableTarget(name: "FotonDecks", dependencies: ["FotonCore"]),
         .executableTarget(name: "FotonDesign", dependencies: ["FotonCore"]),
-        .testTarget(name: "FotonCoreTests", dependencies: ["FotonCore"]),
+        .testTarget(name: "FotonCoreTests", dependencies: ["FotonCore", "FotonTiming", "FotonOutput"]),
     ] + (hasLink ? [.systemLibrary(name: "CAbletonLink", path: "Vendor/AbletonLink")] : []),
     swiftLanguageModes: [.v5]
 )

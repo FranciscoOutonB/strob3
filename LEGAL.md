@@ -24,11 +24,33 @@ En la app (Acerca de, panel Pro DJ Link), en la tienda y en el sitio:
 
 El texto vive en `ProDJLinkNotice` (`Sources/FotonCore/DJLink.swift`).
 
+## Licencia de STROB3
+
+- El código es **GPLv3 o posterior** ([LICENSE](LICENSE), [NOTICE](NOTICE)). El módulo de Companion es MIT.
+- **Doble licencia.** El autor es dueño del copyright y, con el [CLA](CLA.md) que firma cada contribuidor, puede
+  publicar el mismo código también con otros términos. Así sale la app de iPad en la App Store, cuyos términos
+  no son compatibles con la GPL. Terceros pueden compilar y repartir la app de iPad bajo la GPL, pero no
+  publicarla en la App Store.
+- Sin CLA firmado no se acepta ningún cambio: un solo parche sin CLA en el código que usa el iPad bloquea la
+  versión de la App Store.
+- **Marca.** El nombre y el logo de STROB3 (`branding/`) no entran en la GPL. Un fork debe usar otro nombre y logo.
+
 ## Ableton Link
 
-Link (tempo y compás compartidos con Live, Resolume, R3NE…) usa el SDK oficial de Ableton, que es **GPLv2+**. Foton es de código cerrado, así que:
+Link (tempo y compás compartidos con Live, Resolume, R3NE…) usa el SDK oficial de Ableton, que es **GPLv2 o
+posterior**, compatible con la GPLv3 de STROB3:
 
-- El SDK no entra en git (`Vendor/AbletonLink/`, solo el `module.modulemap` está versionado).
-- `Package.swift` compila Link solo si encuentra `Vendor/AbletonLink/libabl_link.a`. Se pone con `./scripts/ableton_link.sh` y se quita con `./scripts/ableton_link.sh --off`.
-- Una build con Link es **solo para uso local**. `./scripts/bundle.sh` avisa cuando la incluye.
-- Para distribuir Foton con Link hay que pedir la licencia propietaria de Ableton (link-devs@ableton.com) y seguir sus reglas de nombre y logo. Sin ella, se distribuye sin Link (el panel ofrece MIDI clock).
+- El SDK no está en git (`Vendor/AbletonLink/`, solo se versiona `module.modulemap`). Se instala con
+  `./scripts/ableton_link.sh <carpeta>` y se quita con `--off`. `Package.swift` lo compila solo si encuentra
+  `Vendor/AbletonLink/libabl_link.a`.
+- **Mac (GitHub):** las builds con Link se pueden distribuir bajo la GPL. `bundle.sh` copia dentro de la app el
+  LICENSE de STROB3, el NOTICE y el LICENSE.md de Link. Cada release debe apuntar al código fuente exacto (tag de git).
+- **iPad:** usa **LinkKit**, el SDK de Ableton para iOS, bajo la *Ableton Link SDK License* (no GPL). Esa licencia
+  permite publicar en la App Store, gratis y sin regalías, pero prohíbe redistribuir el SDK y cobrar Link como compra
+  dentro de la app. Por eso LinkKit tampoco está en git: `./scripts/linkkit.sh` lo baja a `Vendor/LinkKit/`. El
+  build de Release falla si el binario trae la Link GPL (`abl_link`). Reglas de Ableton que cumple la app: panel de
+  ajustes de LinkKit (fila «Ableton Link» con su estado), notificaciones de LinkKit, Link inactivo en segundo plano y
+  plan de pruebas de Ableton antes de cada versión (ver `docs/APP_STORE.md`).
+- Sin Link, el panel ofrece MIDI clock.
+
+*Esto no es asesoría legal: valida la doble licencia y el CLA con un abogado antes del primer contribuidor externo.*

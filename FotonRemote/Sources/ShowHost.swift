@@ -13,8 +13,10 @@ final class ShowHost {
 
     let runner = ShowRunner()
     @ObservationIgnored private let pump = OutputPump()
-    @ObservationIgnored private lazy var engine = LightEngine(pump: pump, startTime: startTime)
-    @ObservationIgnored private let startTime = Date()
+    var outputStatistics: OutputStatistics { pump.statistics }
+    var renderMetrics: FrameMetrics? { engine.performance }
+    @ObservationIgnored private lazy var engine = LightEngine(pump: pump, clock: showClock)
+    @ObservationIgnored private let showClock = ShowClock()
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var ticks = 0
     /// Where the controls get the state from (FotonLink in show mode).
@@ -24,7 +26,6 @@ final class ShowHost {
     private(set) var fileURL: URL?
     private(set) var message: String?
     private(set) var outputError: String?
-    private(set) var framesSent = 0
     private(set) var isRunning = false
     /// Bumps on every edit of phasers, patterns or the patch, so the edit tabs refresh.
     private(set) var revision = 0
@@ -97,7 +98,7 @@ final class ShowHost {
         if audioSource != .off { startAudio() }
     }
 
-    private var now: Double { Date().timeIntervalSince(startTime) }
+    private var now: Double { showClock.now }
 
     private func tick() {
         let time = now
@@ -105,14 +106,15 @@ final class ShowHost {
         let (input, kick) = currentBands()
         let engineInput = runner.tick(time: time, bands: input, externalKick: kick)
         engine.publish(engineInput)
-        runner.output = engine.latest.composed
+        let latest = engine.latest
+        runner.output = latest.composed
+        runner.mixed = latest.mixed
         ticks &+= 1
         // Controls and meters at 20 Hz.
         if ticks % 2 == 0 {
             onStatus?(runner.status(showName: showName))
             bands = runner.lastBands
             hits = runner.audioHits
-            framesSent = pump.framesSent
         }
     }
 
@@ -231,7 +233,11 @@ final class ShowHost {
     }
 
     private func restoreLastShow() {
-        guard let data = try? Data(contentsOf: Self.lastShowURL), let show = try? ShowFile.decode(data) else { return }
+        guard let data = try? Data(contentsOf: Self.lastShowURL), let show = try? ShowFile.decode(data) else {
+            // First launch: the demo show, so the app runs without a Mac or a show file.
+            load(Show.demo(), name: "Demo", url: nil)
+            return
+        }
         var stale = false
         let url = (UserDefaults.standard.data(forKey: "show.bookmark")).flatMap {
             try? URL(resolvingBookmarkData: $0, bookmarkDataIsStale: &stale)
@@ -239,8 +245,8 @@ final class ShowHost {
         load(show, name: UserDefaults.standard.string(forKey: "show.name") ?? "Show", url: url)
     }
 
-    /// The show as it is now (tempo and anything the cues changed), in Foton's file format.
-    func showData() throws -> Data { try ShowFile.encode(runner.show) }
+    /// The authored show, excluding cue playback and external tempo.
+    func showData() throws -> Data { try ShowFile.encode(runner.document) }
 
     /// Writes the show back where it was opened from (Files, iCloud Drive…).
     func save() {
@@ -262,7 +268,8 @@ final class ShowHost {
     }
 
     /// Downloads the show open in Foton on the Mac (Foton → Ajustes → Control remoto → control web).
-    func receive(from address: String) async {
+    /// - Parameter key: the web control's key; an address pasted with `?k=…` brings its own.
+    func receive(from address: String, key: String? = nil) async {
         var text = address.trimmingCharacters(in: .whitespaces)
         if !text.contains("://") { text = "http://" + text }
         guard var components = URLComponents(string: text), components.host?.isEmpty == false else {
@@ -271,6 +278,7 @@ final class ShowHost {
         }
         if components.port == nil { components.port = 8080 }
         components.path = "/api/show"
+        if let key, !key.isEmpty { components.queryItems = [URLQueryItem(name: "k", value: key)] }
         guard let url = components.url else { return }
         message = "Recibiendo de \(components.host ?? "")…"
         do {
@@ -278,7 +286,9 @@ final class ShowHost {
             request.timeoutInterval = 30
             let (data, response) = try await URLSession.shared.data(for: request)
             guard (response as? HTTPURLResponse)?.statusCode == 200 else {
-                message = "Foton no mandó el show (¿control web encendido en la Mac?)"
+                message = (response as? HTTPURLResponse)?.statusCode == 401
+                    ? "Falta la clave del control web: pega el enlace completo que muestra STROB3 en la Mac"
+                    : "STROB3 no mandó el show (¿control web encendido en la Mac?)"
                 return
             }
             let show = try ShowFile.decode(data)
@@ -327,7 +337,7 @@ final class LiveAudioInput {
         AVAudioApplication.requestRecordPermission { granted in
             Task { @MainActor in
                 guard granted else {
-                    onError("Sin permiso de micrófono: actívalo en Ajustes → Foton.")
+                    onError("Sin permiso de micrófono: actívalo en Ajustes → STROB3.")
                     return
                 }
                 onError(self.begin())

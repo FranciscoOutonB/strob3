@@ -39,12 +39,12 @@ public enum MA3Export {
             show.audioLinks.isEmpty ? nil : "\(show.audioLinks.count) enlace(s) de audio",
             show.phasers.contains { $0.attribute == .targetCircle } ? "phasers de círculo en objetivo" : nil,
         ].compactMap { $0 }
-        w.line("-- Foton → grandMA3: \(name)")
+        w.line("-- STROB3 → grandMA3: \(name)")
         w.line("-- Ejecuta en la línea de comandos de MA3:  LuaFile \"<ruta>/\(name).lua\"")
-        w.line("-- Antes importa el rig con el MVR de Foton (mismos números de luminaria).")
+        w.line("-- Antes importa el rig con el MVR de STROB3 (mismos números de luminaria).")
         if !skipped.isEmpty { w.line("-- No existen en grandMA3 y no se exportan: \(skipped.joined(separator: ", ")).") }
         w.line("local function C(s) Cmd(s) end")
-        w.line("local function step(n, total) Printf('Foton: ' .. n .. ' / ' .. total) end")
+        w.line("local function step(n, total) Printf('STROB3: ' .. n .. ' / ' .. total) end")
         w.line("C('ClearAll')")
 
         // Groups.
@@ -112,12 +112,12 @@ public enum MA3Export {
                 w.line("C('Grid \(cell.x)/\(cell.y)/0') C('Fixture \(fixture)')")
             }
             w.line("C('Store Group \(group) /Overwrite') C('Label Group \(group) \(q("Patrón " + pattern.name))')")
-            w.line("Printf('Foton: patrón \(escapeLua(pattern.name)) → Group \(group). Crea un Bitmap con el video \(escapeLua(video)) (Content Mode: Clip, \(layout.columns)×\(layout.rows)) y aplícalo a ese grupo: At Bitmap')")
+            w.line("Printf('STROB3: patrón \(escapeLua(pattern.name)) → Group \(group). Crea un Bitmap con el video \(escapeLua(video)) (Content Mode: Clip, \(layout.columns)×\(layout.rows)) y aplícalo a ese grupo: At Bitmap')")
             group += 1
         }
 
         w.line("C('ClearAll')")
-        w.line("Printf('Foton: listo')")
+        w.line("Printf('STROB3: listo')")
         return w.out
     }
 

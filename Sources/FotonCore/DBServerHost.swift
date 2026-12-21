@@ -97,11 +97,33 @@ public final class DBServerHost: @unchecked Sendable {
                 setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
                 var tv = timeval(tv_sec: 30, tv_usec: 0)
                 setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
-                Thread.detachNewThread { handle(fd) }
+                // One thread per connection, so cap them: a real booth has at most a handful of players.
+                guard self?.claimConnection() == true else { close(fd); continue }
+                Thread.detachNewThread {
+                    handle(fd)
+                    self?.releaseConnection()
+                }
             }
         }
         t.name = "dbserver accept"
         t.start()
+    }
+
+    private var connections = 0
+    static let maxConnections = 16
+
+    private func claimConnection() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard connections < Self.maxConnections else { return false }
+        connections += 1
+        return true
+    }
+
+    private func releaseConnection() {
+        lock.lock()
+        connections -= 1
+        lock.unlock()
     }
 
     private var isRunning: Bool {

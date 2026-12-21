@@ -85,6 +85,7 @@ public struct SongStructure: Codable, Hashable, Sendable {
         guard entrySize >= 0x18, headerLength >= 0x20, count > 0 else { return nil }
 
         var b = Array(tag.prefix(tagLength))
+        guard b.count >= 0x1C else { return nil } // a corrupt length field: too short for the mood and end beat
         if !(1...3).contains(be(b, 0x12, 2)) {
             // Masked: every byte from 0x12 is XORed with (base[i] + count).
             for o in 0x12..<b.count {

@@ -342,6 +342,7 @@ public struct DJLinkState: Sendable {
             players[b.device]?.lastSeen = time
             return []
         case .position(let p):
+            guard (1...6).contains(p.device) else { return [] }
             players[p.device, default: DJPlayer(number: p.device)].precise = p
             players[p.device]?.preciseAt = time
             players[p.device]?.lastSeen = time

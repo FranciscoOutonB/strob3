@@ -209,7 +209,7 @@ struct WheelSlots: View {
                     Fader(value: param.value, tint: Palette.speed, label: { _ in param.display },
                           onChange: { link.setParam(param.id, $0) }, onRelease: { link.releaseParam(param.id) })
                         .frame(width: 62 * ui, height: 220 * ui)
-                    Text("Este perfil no trae los colores de la rueda. Vuelve a importar su GDTF en Foton y cambia el tipo de estas luminarias para tener los botones.")
+                    Text("Este perfil no trae los colores de la rueda. Vuelve a importar su GDTF en STROB3 y cambia el tipo de estas luminarias para tener los botones.")
                         .font(.callout).foregroundStyle(Palette.dim)
                 }
             } else {

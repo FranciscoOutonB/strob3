@@ -23,6 +23,9 @@ struct FotonRemoteApp: App {
                 .onChange(of: scenePhase) { _, phase in
                     // Back from the background: the socket may be dead, don't wait for the timeout.
                     if phase == .active { link.reconnect() }
+                    // Ableton Link: active in the foreground only (LinkKit guidelines).
+                    if phase == .active { host.abletonLink.setActive(true) }
+                    if phase == .background { host.abletonLink.setActive(false) }
                 }
                 .onOpenURL { url in
                     // A show from Files, AirDrop or another app: open it and run it here.
@@ -53,7 +56,7 @@ struct ConnectionSettings: View {
                 } footer: {
                     Text(link.mode == .show
                          ? "La iPad corre el show y manda el DMX ella sola; la Mac no hace falta."
-                         : "La iPad controla el Foton de la Mac por OSC.")
+                         : "La iPad controla STROB3 en la Mac por OSC.")
                 }
                 if link.mode == .show {
                     ShowSections(importing: $importing, exportDocument: $exportDocument)
@@ -72,6 +75,9 @@ struct ConnectionSettings: View {
                     Text("Pantalla")
                 } footer: {
                     Text("Automático ajusta botones y faders al tamaño del iPad: 100 % en un iPad de 13\" horizontal.")
+                }
+                Section {
+                    NavigationLink("Acerca de STROB3") { AboutView() }
                 }
             }
             .navigationTitle(link.mode == .show ? "Show" : "Conexión")
@@ -92,10 +98,10 @@ struct ConnectionSettings: View {
                 Section {
                     Toggle("Dirección manual", isOn: $link.useManual)
                 } footer: {
-                    Text("Sin dirección manual, Foton Remote busca a Foton en la red (Bonjour). En Foton activa OSC en Ajustes → Control remoto.")
+                    Text("Sin dirección manual, la iPad busca STROB3 en la red (Bonjour). En STROB3 de la Mac activa OSC en Ajustes → Control remoto.")
                 }
                 if link.useManual {
-                    Section("Dirección de Foton") {
+                    Section("Dirección de STROB3") {
                         TextField("IP de la Mac (ej. 192.168.1.20)", text: $link.manualHost)
                             .keyboardType(.numbersAndPunctuation)
                             .textInputAutocapitalization(.never)
@@ -105,7 +111,7 @@ struct ConnectionSettings: View {
                         Button("Conectar") { link.reconnect() }
                     }
                 } else {
-                    Section("Fotons en la red") {
+                    Section("STROB3 en la red") {
                         if link.found.isEmpty {
                             HStack { ProgressView(); Text("Buscando…").foregroundStyle(.secondary) }
                         }
@@ -160,10 +166,10 @@ struct CopyShowSection: View {
             }
             .disabled(!connected || link.copyingShow)
             if connected, link.status.webPort == 0 {
-                Text("En Foton de la Mac: Ajustes → Control remoto → enciende el control web.")
+                Text("En STROB3 de la Mac: Ajustes → Control remoto → enciende el control web.")
                     .font(.footnote).foregroundStyle(.orange)
             }
-            if let message = host.message, link.copyingShow || link.copiedShow != nil || message.hasPrefix("No") || message.hasPrefix("Foton") {
+            if let message = host.message, link.copyingShow || link.copiedShow != nil || message.hasPrefix("No") || message.hasPrefix("STROB3") {
                 Text(message).font(.footnote).foregroundStyle(.secondary)
             }
             if let copied = link.copiedShow {

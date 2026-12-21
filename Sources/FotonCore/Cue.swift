@@ -361,8 +361,9 @@ public struct Playback: Sendable {
 /// Combines playbacks over the fixtures' default looks: dimmer HTP (scaled by each executor), the rest LTP.
 public enum Mixer {
     public static func mix(_ fixtures: [Fixture], playbacks: [Playback], time: Double) -> [Fixture] {
-        let modes = Dictionary(fixtures.map { ($0.id, $0.mode) }, uniquingKeysWith: { a, _ in a })
         let active = playbacks.filter(\.isActive).sorted { $0.priority < $1.priority }
+        guard !active.isEmpty else { return fixtures }
+        let modes = Dictionary(fixtures.map { ($0.id, $0.mode) }, uniquingKeysWith: { a, _ in a })
         let layers = active.map { ($0.level, $0.values(at: time, modes: modes)) }
         return fixtures.map { fixture in
             var f = fixture

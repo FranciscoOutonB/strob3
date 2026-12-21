@@ -51,7 +51,7 @@ struct SpatialBar: View {
                                                          set: { v in controller.updateMarker(marker.id) { $0.spatial.effect = v } })) {
                     ForEach(TargetEffect.allCases, id: \.self) { Text($0.rawValue) }
                 }
-                .fixedSize()
+                .frame(width: 190)
                 if marker.spatial.effect != .none {
                     HStack(spacing: 6) {
                         Text("Radio").fixedSize()
@@ -67,21 +67,20 @@ struct SpatialBar: View {
                     }
                 }
                 Spacer()
-                @Bindable var controller = controller
                 TempoControl()
                 HStack(spacing: 6) {
                     Text("Velocidad").fixedSize()
-                    Slider(value: $controller.speedMaster, in: 0...2).frame(width: 80)
+                    Slider(value: Binding(get: { controller.speedMaster }, set: { controller.perform(.speed($0)) }), in: 0...2).frame(width: 80)
                         .help("Master de velocidad de phasers y marcadores: \(Int(controller.speedMaster * 100))%")
                         .midiMappable(.speed)
-                    Button("1×") { controller.speedMaster = 1 }.controlSize(.small)
+                    Button("1×") { controller.perform(.speed(1)) }.controlSize(.small)
                 }
                 HStack(spacing: 6) {
                     Text("Master").fixedSize()
-                    Slider(value: $controller.grandMaster, in: 0...1).frame(width: 100)
+                    Slider(value: Binding(get: { controller.grandMaster }, set: { controller.perform(.master($0)) }), in: 0...1).frame(width: 100)
                         .midiMappable(.master)
                 }
-                Toggle("Blackout", isOn: $controller.blackout)
+                Toggle("Blackout", isOn: Binding(get: { controller.blackout }, set: { controller.perform(.blackout($0)) }))
                     .toggleStyle(.button)
                     .tint(.red)
                     .midiMappable(.blackout)
@@ -128,6 +127,7 @@ struct DMXMonitorView: View {
         let frame = controller.frames[universe] ?? [UInt8](repeating: 0, count: 512)
         let owners = ownerMap()
         VStack(alignment: .leading) {
+            PerformanceMonitor()
             Picker("Universo", selection: $universe) {
                 ForEach(universes.isEmpty ? [1] : universes, id: \.self) { Text("Universo \($0)").tag($0) }
             }
@@ -182,14 +182,65 @@ struct TempoControl: View {
     var body: some View {
         HStack(spacing: 6) {
             BeatLight()
-            TextField("BPM", value: Binding(get: { controller.liveBPM }, set: { controller.setBPM($0) }),
+            TextField("BPM", value: Binding(get: { controller.liveBPM }, set: { controller.perform(.setBPM($0)) }),
                       format: .number.precision(.fractionLength(0...1)))
                 .textFieldStyle(.roundedBorder)
                 .frame(width: 50)
             Text("BPM").foregroundStyle(.secondary)
-            Button("Tap") { controller.tap() }
+            Button("Tap") { controller.perform(.tap) }
                 .help("Toca al ritmo para fijar el tempo (también ⌥⌘T, OSC /foton/tap o MIDI)")
                 .midiMappable(.tap)
+        }
+    }
+}
+
+
+/// Sample only while visible, independently of channel-grid redraws.
+struct PerformanceMonitor: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+            let render = controller.renderMetrics
+            let output = controller.outputStatistics
+            let timing = output.timing
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Label("Motor", systemImage: "cpu").bold()
+                    if let render {
+                        Text("\(render.hz, specifier: "%.1f") Hz")
+                        Text("Media \(render.meanMS, specifier: "%.2f") ms")
+                        Text("Pico \(render.peakMS, specifier: "%.2f") ms")
+                        Spacer()
+                        Text("Carga \(render.load * 100, specifier: "%.1f") %")
+                            .foregroundStyle(render.load >= 1 ? Color.red : .primary)
+                    } else { Text("Midiendo…") }
+                }
+                let load = render?.load ?? 0
+                GeometryReader { size in
+                    Capsule().fill(.secondary.opacity(0.2))
+                        .overlay(alignment: .leading) {
+                            Capsule().fill(load >= 1 ? Color.red : load >= 0.8 ? .orange : .green)
+                                .frame(width: size.size.width * min(load, 1))
+                        }
+                }
+                .frame(height: 5)
+                .accessibilityHidden(true)
+                .help("Porcentaje del tiempo disponible por cuadro que consume el render medio.")
+                HStack {
+                    Label("Salida", systemImage: "waveform").bold()
+                    if let timing {
+                        Text("\(timing.hz, specifier: "%.1f") Hz")
+                        if let jitter = timing.peakJitterMS {
+                            Text("Jitter máx. \(jitter, specifier: "%.2f") ms")
+                        }
+                    } else { Text("Sin muestra de salida") }
+                }
+                Text("Enviados \(output.sent)  ·  Repetidos \(output.repeated)  ·  Descartados \(output.dropped)  ·  Errores \(output.failed)")
+                    .foregroundStyle(.secondary)
+            }
+            .font(.caption)
+            .monospacedDigit()
         }
     }
 }

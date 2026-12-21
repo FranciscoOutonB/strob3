@@ -33,6 +33,8 @@ struct ContentView: View {
         } detail: {
             VStack(spacing: 0) {
                 if controller.remote.mapMode { MIDIMapBanner() }
+                OutputErrorBanner()
+                StartHintBanner()
                 // Drawers stacked vertically, each split into columns; scrolls when they don't fit.
                 WorkspaceView()
                 Divider()
@@ -126,6 +128,64 @@ struct DrawerContainer: View {
     }
 }
 
+/// Output failures used to hide in the tooltip of an 8-point dot; an operator with no light needs to see why.
+struct OutputErrorBanner: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        let output = controller.show.output
+        if let error = controller.autosaveError {
+            Label(error, systemImage: "exclamationmark.triangle.fill")
+                .font(.callout).foregroundStyle(.white)
+                .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.red.opacity(0.85))
+        }
+        if output.enabled || output.usbEnabled, let error = controller.outputError {
+            HStack(spacing: 10) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                Text(error).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                if error.contains(DMXOutput.localNetworkHint),
+                   let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocalNetwork") {
+                    Button("Abrir Ajustes") { NSWorkspace.shared.open(url) }
+                }
+                Button("Configurar salida") { controller.sideDrawer = .output }
+            }
+            .font(.callout)
+            .foregroundStyle(.white)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.red.opacity(0.85))
+        }
+    }
+}
+
+/// First launch opens a sample show with output off; without this nothing on screen says so.
+struct StartHintBanner: View {
+    @Environment(ShowController.self) private var controller
+
+    var body: some View {
+        let output = controller.show.output
+        if controller.isDemo, !controller.startHintDismissed, !output.enabled, !output.usbEnabled {
+            HStack(spacing: 10) {
+                Image(systemName: "lightbulb")
+                Text("Show de ejemplo: \(controller.show.fixtures.count) luminarias para probar. La salida DMX está apagada.")
+                Spacer()
+                Button("Configurar salida") { controller.sideDrawer = .output }
+                    .buttonStyle(.borderedProminent)
+                Button("Empezar un show vacío") { controller.newShow() }
+                Button { controller.startHintDismissed = true } label: { Image(systemName: "xmark") }
+                    .buttonStyle(.borderless)
+                    .help("Ocultar")
+            }
+            .font(.callout)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Color.accentColor.opacity(0.15))
+        }
+    }
+}
+
 struct OutputStatus: View {
     @Environment(ShowController.self) private var controller
 
@@ -176,6 +236,7 @@ struct OutputSettingsView: View {
         @Bindable var controller = controller
         let output = controller.show.output
         Form {
+            Section("Rendimiento en vivo") { PerformanceMonitor() }
             OutputPresetsSection()
             Section("Red (Art-Net / sACN)") {
                 HStack {
@@ -198,6 +259,10 @@ struct OutputSettingsView: View {
                 }
                 if let iface = interfaces.first(where: { $0.name == output.interface }) {
                     Text("IP \(iface.address) · máscara \(iface.netmask)").font(.caption).foregroundStyle(.secondary)
+                } else if output.interface == nil, interfaces.count > 1 {
+                    Label("Con varias redes (Wi‑Fi y cable), «Automática» puede mandar el DMX por la equivocada. Elige la interfaz de la red de luces.",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 ForEach(interfaces.filter(\.isLinkLocal)) { iface in
                     Label {
@@ -262,7 +327,7 @@ struct OutputSettingsView: View {
                                     .font(.caption).foregroundStyle(.orange)
                             }
                             Text("Universos Art-Net: " + node.universes.map(String.init).joined(separator: ", ")
-                                 + " → en Foton: " + node.universes.map { String(controller.appUniverse(forPortAddress: $0)) }.joined(separator: ", "))
+                                 + " → en STROB3: " + node.universes.map { String(controller.appUniverse(forPortAddress: $0)) }.joined(separator: ", "))
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()

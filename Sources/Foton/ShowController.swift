@@ -8,7 +8,7 @@ import UniformTypeIdentifiers
 final class ShowController {
     /// The show lives in unobserved storage so the 40 Hz engine doesn't redraw the whole UI.
     /// Edits made through `show` bump `structureRevision` (everything that reads `show` updates);
-    /// the engine writes `storage` directly and bumps `liveRevision` at `uiRate`, which only the
+    /// playback overlays live values and bumps `liveRevision` at `uiRate`, which only the
     /// views that animate (plan, faders, executors) observe.
     @ObservationIgnored private var storage = Show()
     private(set) var structureRevision = 0
@@ -26,46 +26,33 @@ final class ShowController {
     private(set) var levelRevision = 0
     @ObservationIgnored private var liveTicks = 0
 
+    var document: Show { storage }
+    private var liveShow: Show { playback.liveShow(storage) }
+
     var show: Show {
         get {
             _ = structureRevision
-            return storage
+            return liveShow
         }
         set {
             willEdit()
-            storage = newValue
+            playback.commit(newValue, to: &storage)
             structureRevision &+= 1
         }
     }
 
     // MARK: - Undo
 
-    private struct Snapshot {
-        var show: Show
-        var programmer: Programmer
-    }
-
-    @ObservationIgnored private var undoStack: [Snapshot] = []
-    @ObservationIgnored private var redoStack: [Snapshot] = []
-    @ObservationIgnored private var lastCheckpoint = Date.distantPast
+    @ObservationIgnored private var history = ShowHistory()
     @ObservationIgnored private var restoring = false
     /// Show edited since it was opened or saved.
     private(set) var hasUnsavedChanges = false
     private(set) var canUndo = false
     private(set) var canRedo = false
 
-    static let undoLimit = 200
-
-    /// Records the state before an edit. Edits closer than half a second (a drag, a slider) form one step.
     private func willEdit(affectsShow: Bool = true) {
         guard !restoring else { return }
-        if affectsShow && !hasUnsavedChanges { hasUnsavedChanges = true }
-        let now = Date()
-        defer { lastCheckpoint = now }
-        guard now.timeIntervalSince(lastCheckpoint) > 0.5 else { return }
-        undoStack.append(Snapshot(show: storage, programmer: programmerStorage))
-        if undoStack.count > Self.undoLimit { undoStack.removeFirst() }
-        redoStack.removeAll()
+        history.record(show: storage, programmer: programmerStorage, affectsShow: affectsShow, time: now)
         updateUndoFlags()
     }
 
@@ -75,7 +62,9 @@ final class ShowController {
     /// frame, while the views that read `show` refresh at `uiRate` instead of on every mouse event.
     func liveEdit(_ change: (inout Show) -> Void) {
         willEdit()
-        change(&storage)
+        var edited = liveShow
+        change(&edited)
+        playback.commit(edited, to: &storage)
         pendingLiveEdit = true
     }
 
@@ -92,39 +81,29 @@ final class ShowController {
     static let fastEditFlush = 0.3
 
     private func updateUndoFlags() {
-        if canUndo != !undoStack.isEmpty { canUndo = !undoStack.isEmpty }
-        if canRedo != !redoStack.isEmpty { canRedo = !redoStack.isEmpty }
+        if canUndo != history.canUndo { canUndo = history.canUndo }
+        if canRedo != history.canRedo { canRedo = history.canRedo }
+        if hasUnsavedChanges != history.hasUnsavedChanges { hasUnsavedChanges = history.hasUnsavedChanges }
     }
 
     func undo() {
-        guard let previous = undoStack.popLast() else { return }
-        redoStack.append(Snapshot(show: storage, programmer: programmerStorage))
-        restore(previous)
+        if let previous = history.undo(show: storage, programmer: programmerStorage) { restore(previous) }
     }
 
     func redo() {
-        guard let next = redoStack.popLast() else { return }
-        undoStack.append(Snapshot(show: storage, programmer: programmerStorage))
-        restore(next)
+        if let next = history.redo(show: storage, programmer: programmerStorage) { restore(next) }
     }
 
-    private func restore(_ snapshot: Snapshot) {
+    private func restore(_ snapshot: ShowHistory.Snapshot) {
         restoring = true
         defer { restoring = false }
+        playback.restore(from: storage, to: snapshot.show)
         storage = snapshot.show
         programmerStorage = snapshot.programmer
-        lastCheckpoint = .distantPast // the next edit always starts a new step
         let ids = Set(storage.fixtures.map(\.id))
         selection = selection.filter(ids.contains)
-        hasUnsavedChanges = true
+        if !history.hasUnsavedChanges { removeAutosave() }
         structureRevision &+= 1
-        updateUndoFlags()
-    }
-
-    private func resetUndo() {
-        undoStack.removeAll()
-        redoStack.removeAll()
-        lastCheckpoint = .distantPast
         updateUndoFlags()
     }
 
@@ -150,20 +129,19 @@ final class ShowController {
     }
 
     /// One playback per cue list (executor).
-    @ObservationIgnored private var playbacks: [UUID: Playback] = [:]
-    @ObservationIgnored private var nextPriority = 1
+    @ObservationIgnored private var playback = PlaybackEngine()
     /// Cue list that GO, Store and the cue bar act on.
     var selectedListID: UUID?
     /// Marker moved by the plan view and the spatial bar.
     var activeMarkerID: UUID = Marker.mainID
 
-    @ObservationIgnored private var markerFade: (from: [UUID: SpatialSnapshot], to: [UUID: SpatialSnapshot],
-                                                 start: Double, fade: Double, delay: Double)?
     @ObservationIgnored private(set) var markerPositions: [UUID: Vec3] = [:]
     @ObservationIgnored private var fadingLists = Set<UUID>()
 
     /// What goes out: playbacks → programmer → aiming → phasers. Recomputed every engine frame.
     @ObservationIgnored private(set) var outputFixtures: [Fixture] = []
+    @ObservationIgnored private(set) var outputRevision = 0
+    @ObservationIgnored private var pendingLiveFrame = false
     @ObservationIgnored private var mixedFixtures: [Fixture] = []
     @ObservationIgnored private var lastStructureRevision = 0
     /// Last camera of the 3D view, for "as seen from the viewer" ordering. Starts at the default camera.
@@ -357,7 +335,7 @@ final class ShowController {
 
     /// Show tempo for displays that refresh with the engine (it may follow the DJ's master player).
     var liveBPM: Double { shownBPM }
-    /// `storage.bpm` as views see it: written by the engine only when it changes, so the BPM field and
+    /// `liveShow.bpm` as views see it: written by the engine only when it changes, so the BPM field and
     /// labels don't redraw at UI rate.
     private(set) var shownBPM = 120.0
 
@@ -370,13 +348,15 @@ final class ShowController {
     /// Registers a tap; two or more set the BPM and line effects up with the beat.
     func tap() {
         if let bpm = tapTempo.tap(at: now) {
-            storage.bpm = (bpm * 10).rounded() / 10
-            structureRevision &+= 1
+            setBPM((bpm * 10).rounded() / 10)
         }
         clock.alignBeat()
     }
 
     func setBPM(_ bpm: Double) {
+        guard bpm.isFinite else { return }
+        willEdit()
+        playback.followTempo(nil)
         storage.bpm = min(max(bpm, TapTempo.range.lowerBound), TapTempo.range.upperBound)
         structureRevision &+= 1
     }
@@ -395,10 +375,12 @@ final class ShowController {
 
     /// DMX goes out from its own thread at a fixed rate; the engine only hands it the latest frame.
     @ObservationIgnored private let pump = OutputPump()
+    var outputStatistics: OutputStatistics { pump.statistics }
+    var renderMetrics: FrameMetrics? { engine.performance }
     /// Computes every frame on its own thread from what the main thread last published.
-    @ObservationIgnored private lazy var engine = LightEngine(pump: pump, startTime: startTime)
+    @ObservationIgnored private lazy var engine = LightEngine(pump: pump, clock: showClock)
     @ObservationIgnored private var timer: Timer?
-    @ObservationIgnored private let startTime = Date()
+    @ObservationIgnored private let showClock = ShowClock()
 
     static let frameRate = 40.0
     /// How often animating views refresh while the engine is moving things.
@@ -422,13 +404,10 @@ final class ShowController {
     var liveFX = LiveFX()
     /// Groups the live FX act on (empty = every fixture).
     var fxGroups: Set<UUID> = []
-    /// Executors held at full by their Flash button, and the one soloed by Swap.
-    var flashing: Set<UUID> = []
-    var swapping: UUID?
-    /// Presets shown while their button is held.
-    var flashPresets: Set<UUID> = []
-    /// Executors a Flash started from off (released again when the button is let go).
-    @ObservationIgnored var flashStarted: Set<UUID> = []
+    private var held = HeldControls()
+    var flashing: Set<UUID> { held.flashing }
+    var swapping: UUID? { held.swapping }
+    var flashPresets: Set<UUID> { held.presets }
     @ObservationIgnored private var dropUntilBeat = -1.0
     // Audio reactive
     @ObservationIgnored let audioInput = AudioInput()
@@ -567,7 +546,7 @@ final class ShowController {
         }
     }
 
-    private var now: Double { Date().timeIntervalSince(startTime) }
+    private var now: Double { showClock.now }
 
     var allProfiles: [FixtureProfile] {
         var seen = Set<String>()
@@ -576,7 +555,11 @@ final class ShowController {
 
     var selectedFixtures: [Fixture] {
         let fixtures = show.fixtures
-        return selectionOrder.compactMap { id in fixtures.first { $0.id == id } }
+        if selectionOrder.count <= 4 {
+            return selectionOrder.compactMap { id in fixtures.first { $0.id == id } }
+        }
+        let indices = Dictionary(fixtures.indices.map { (fixtures[$0].id, $0) }, uniquingKeysWith: { a, _ in a })
+        return selectionOrder.compactMap { id in indices[id].map { fixtures[$0] } }
     }
 
     private func syncSelectionOrder() {
@@ -602,47 +585,40 @@ final class ShowController {
     private func tick() {
         let time = now
         var moved = false
-        clock.advance(by: min(max(time - (lastTick ?? time), 0), 0.25), speed: speedMaster, bpm: storage.bpm)
+        clock.advance(by: ShowClock.elapsed(from: lastTick ?? time, to: time), speed: speedMaster, bpm: liveShow.bpm)
         lastTick = time
         syncAbletonLink(time: time)
 
-        if let mf = markerFade {
-            let x = mf.fade > 0 ? min(max((time - mf.start - mf.delay) / mf.fade, 0), 1) : (time - mf.start >= mf.delay ? 1 : 0)
-            let p = x * x * (3 - 2 * x)
-            for (id, target) in mf.to {
-                guard let i = storage.markers.firstIndex(where: { $0.id == id }), let from = mf.from[id] else { continue }
-                storage.markers[i].spatial = from.interpolated(to: target, p)
-            }
+        if playback.markerFade != nil {
+            playback.advanceMarkers(time: time)
             moved = true
-            if x >= 1 {
-                markerFade = nil
-                structureRevision &+= 1
-            }
+            if playback.markerFade == nil { structureRevision &+= 1 }
         }
-        markerPositions = Dictionary(storage.markers.map { ($0.id, $0.spatial.position(time: clock.seconds)) },
+        markerPositions = Dictionary(liveShow.markers.map { ($0.id, $0.spatial.position(time: clock.seconds)) },
                                      uniquingKeysWith: { a, _ in a })
-        if storage.markers.contains(where: { $0.spatial.effect != .none }) { moved = true }
+        if liveShow.markers.contains(where: { $0.spatial.effect != .none }) { moved = true }
 
         runTimeEngine(uiFrame: liveTicks % 4 == 0)
         let audio = runAudio(time: time, uiFrame: liveTicks % 2 == 0)
-        let mixing = LiveMix.playbacks(Array(playbacks.values), audio: audio, flashing: flashing, swapping: swapping)
-        let phasers = LiveMix.phasers(storage.phasers, audio: audio)
-        // The frame itself is computed by the engine thread; this hands it the state as of now.
-        engine.publish(engineInput(time: time, playbacks: mixing, phasers: phasers, audio: audio))
+        engine.publish(engineInput(time: time, audio: audio))
         let result = engine.latest
         let composed = result.composed
         if result.mixed != mixedFixtures {
             mixedFixtures = result.mixed
             mixChanged = true
         }
-        moved = composed != outputFixtures || moved
-        outputFixtures = composed
+        if composed != outputFixtures {
+            outputFixtures = composed
+            outputRevision &+= 1
+            moved = true
+        }
+        pendingLiveFrame = pendingLiveFrame || moved
         let rendered = result.frames
         sync.update(ms: timecodeMs, running: timecodeRunning, rate: storage.showlist.rate,
-                    beats: clock.beats, bpm: storage.bpm, output: storage.output)
+                    beats: clock.beats, bpm: liveShow.bpm, output: storage.output)
 
         // A list finishing its fade changes what the cue bar shows.
-        let fading = Set(playbacks.values.filter { $0.isFading(at: time) }.map(\.listID))
+        let fading = playback.fadingLists(at: time)
         let fadeEnded = !fadingLists.subtracting(fading).isEmpty
         fadingLists = fading
 
@@ -652,10 +628,12 @@ final class ShowController {
         lastStructureRevision = structureRevision
         if fadeEnded {
             structureRevision &+= 1
-        } else if (moved || !fading.isEmpty) && (uiFrame || edited) {
+        }
+        if (pendingLiveFrame || !fading.isEmpty) && (uiFrame || edited) {
+            pendingLiveFrame = false
             liveRevision &+= 1
         }
-        if uiFrame && storage.bpm != shownBPM { shownBPM = storage.bpm }
+        if uiFrame && liveShow.bpm != shownBPM { shownBPM = liveShow.bpm }
         if uiFrame && mixChanged {
             mixChanged = false
             mixRevision &+= 1
@@ -748,34 +726,13 @@ final class ShowController {
     }
 
     /// Snapshot of everything the engine needs for its next frames.
-    private func engineInput(time: Double, playbacks: [Playback], phasers: [Phaser],
-                             audio: AudioReactor.Output?) -> EngineInput {
-        let speed = speedMaster
+    private func engineInput(time: Double, audio: AudioReactor.Output?) -> EngineInput {
         let fx = LiveMix.effects(liveFX, buildUp: buildUp, audioStrobe: audioStrobe,
                                  blinder: clock.beats < dropUntilBeat || audioBlinder)
-        let pool = storage.presetPool
-        var input = EngineInput()
-        input.refTime = time
-        input.seconds = clock.seconds
-        input.beats = clock.beats
-        input.secondsRate = speed
-        input.beatsRate = speed * storage.bpm / 60
-        input.fixtures = storage.fixtures
-        input.playbacks = playbacks
-        input.programmer = programmerStorage
-        input.presets = pool
-        input.phasers = phasers
-        input.follows = storage.follows
-        input.patterns = storage.patterns
-        input.markers = storage.markers
-        input.audio = audio
-        input.highlight = highlight ? selection : []
-        input.flashValues = LiveMix.flashValues(flashPresets, pool: pool)
-        input.liveFX = scoped(fx)
-        input.grandMaster = grandMaster * (audio?.master ?? 1)
-        input.blackout = blackout
-        input.output = storage.output
-        return input
+        return playback.snapshot(show: storage, time: time, clock: clock, speedMaster: speedMaster,
+                                 programmer: programmerStorage, held: held, highlight: highlight ? selection : [],
+                                 effects: scoped(fx), audio: audio, grandMaster: grandMaster,
+                                 blackout: blackout, output: storage.output)
     }
 
     // MARK: Audio reactive
@@ -852,8 +809,8 @@ final class ShowController {
             linkTempo.reset()
             return
         }
-        switch linkTempo.step(showBPM: storage.bpm, linkBPM: link.bpm, hasPeers: abletonLink.peers > 0) {
-        case .adopt(let bpm): storage.bpm = bpm
+        switch linkTempo.step(showBPM: liveShow.bpm, linkBPM: link.bpm, hasPeers: abletonLink.peers > 0) {
+        case .adopt(let bpm): playback.followTempo(bpm)
         case .push(let bpm): abletonLink.setTempo(bpm)
         case .none: break
         }
@@ -864,7 +821,7 @@ final class ShowController {
     func midiClock(bpm: Double?, beat: Bool, running: Bool) {
         sync.clockIncoming(bpm: running ? bpm ?? sync.incomingClockBPM : nil)
         guard sync.midiClockIn, running else { return }
-        if let bpm { storage.bpm = (bpm * 10).rounded() / 10 }
+        if let bpm { playback.followTempo((bpm * 10).rounded() / 10) }
         if beat { clock.alignBeat() }
     }
 
@@ -1889,89 +1846,60 @@ final class ShowController {
         return show.cueLists.first { $0.id == id }
     }
 
-    /// Cue list by 1-based executor number (selected list if nil).
-    func listID(number: Int?) -> UUID? {
-        guard let number else { return selectedList?.id }
-        let lists = show.cueLists
-        return lists.indices.contains(number - 1) ? lists[number - 1].id : nil
-    }
-
     func cueIndex(of listID: UUID) -> Int? {
         _ = structureRevision
-        return playbacks[listID]?.cueIndex
+        return playback.cueIndex(of: listID)
     }
 
     func level(of listID: UUID) -> Double {
         _ = structureRevision
         _ = levelRevision
-        return playbacks[listID]?.level ?? 1
+        return playback.level(of: listID)
     }
 
     func setLevel(of listID: UUID, _ value: Double) {
-        playbacks[listID, default: Playback(listID: listID)].level = min(max(value, 0), 1)
+        playback.setLevel(of: listID, value)
         levelRevision &+= 1
     }
 
     func progress(of listID: UUID) -> Double {
         _ = liveRevision
-        return playbacks[listID]?.progress(at: now) ?? 1
+        return playback.progress(of: listID, at: now)
     }
 
-    /// Starts cue `index` of a list.
-    func fire(list listID: UUID, index: Int, fadeOverride: Double? = nil) {
-        guard let list = storage.cueLists.first(where: { $0.id == listID }), list.cues.indices.contains(index) else { return }
-        var cue = list.cues[index]
-        if let fadeOverride {
-            cue.fade = fadeOverride
-            cue.delay = 0
-            cue.spread = 0
-            cue.featureTiming = [:]
-        }
-        let modes = storage.modes
-        let target = LiveMix.target(of: list, upTo: index, show: storage)
-        let visible = Dictionary(outputFixtures.map { ($0.id, $0.state) }, uniquingKeysWith: { a, _ in a })
-        let time = now
-        nextPriority += 1
-        playbacks[listID, default: Playback(listID: listID)]
-            .go(to: index, cue: cue, target: target, visible: visible, modes: modes, time: time, priority: nextPriority)
+    func setFlash(_ id: UUID, _ on: Bool) { pressExecutor(id, on: on, swap: false) }
+    func setSwap(_ id: UUID, _ on: Bool) { pressExecutor(id, on: on, swap: true) }
+    func setFlashPreset(_ id: UUID, _ on: Bool) { held.setPreset(id, on: on) }
 
-        let markers = list.trackedMarkers(upTo: index)
-        if !markers.isEmpty {
-            let current = Dictionary(storage.markers.map { ($0.id, $0.spatial) }, uniquingKeysWith: { a, _ in a })
-            let timing = cue.timing(for: .position)
-            markerFade = (current, markers, time, timing.fade, timing.delay)
+    private func pressExecutor(_ id: UUID, on: Bool, swap: Bool) {
+        let start = on && cueIndex(of: id) == nil && list(id)?.cues.isEmpty == false
+        if let command = held.press(id, on: on, swap: swap, startIfOff: start) {
+            performPlayback(command, list: id)
         }
-        let phasers = list.phaserStates(upTo: index, storage.phasers)
-        if phasers != storage.phasers { storage.phasers = phasers }
-        selectedListID = listID
+    }
+
+    private func performPlayback(_ command: PlaybackEngine.Command, list id: UUID?) {
+        guard let list = list(id),
+              playback.perform(command, list: list, show: storage, output: outputFixtures, time: now) else { return }
         structureRevision &+= 1
+        if case .off = command { return }
+        selectedListID = list.id
         tick()
     }
 
-    func go(list id: UUID? = nil) {
-        guard let list = list(id), !list.cues.isEmpty else { return }
-        let next = playbacks[list.id]?.cueIndex.map { ($0 + 1) % list.cues.count } ?? 0
-        fire(list: list.id, index: next)
+    func fire(list listID: UUID, index: Int, fadeOverride: Double? = nil) {
+        performPlayback(.fire(index: index, fadeOverride: fadeOverride), list: listID)
     }
 
-    func back(list id: UUID? = nil) {
-        guard let list = list(id), let index = playbacks[list.id]?.cueIndex, index > 0 else { return }
-        fire(list: list.id, index: index - 1)
-    }
-
-    func off(list id: UUID? = nil) {
-        guard let list = list(id) else { return }
-        playbacks[list.id]?.release()
-        let phasers = list.phaserStatesAfterOff(storage.phasers)
-        if phasers != storage.phasers { storage.phasers = phasers }
-        structureRevision &+= 1
-    }
+    func go(list id: UUID? = nil) { performPlayback(.go, list: id) }
+    func back(list id: UUID? = nil) { performPlayback(.back, list: id) }
+    func off(list id: UUID? = nil) { performPlayback(.off, list: id) }
 
     /// Jumps the selected list's running fade to its end.
     func finishFade() {
-        guard let list = selectedList, let index = playbacks[list.id]?.cueIndex else { return }
+        guard let list = selectedList, let index = playback.cueIndex(of: list.id) else { return }
         fire(list: list.id, index: index, fadeOverride: 0)
-        markerFade = nil
+        playback.cancelMarkerFade()
     }
 
     /// Stores the programmer as a cue (tracking: only what's in the programmer), then plays it and clears.
@@ -1980,7 +1908,7 @@ final class ShowController {
         guard let listID = id ?? selectedList?.id,
               let li = storage.cueLists.firstIndex(where: { $0.id == listID }) else { return "No hay lista de cues" }
         let list = storage.cueLists[li]
-        let current = playbacks[listID]?.cueIndex
+        let current = playback.cueIndex(of: listID)
         // An existing number merges into that cue; otherwise a new cue goes in at its number.
         let existing = number.flatMap { list.index(ofNumber: $0) }
         let cueNumber = number ?? list.numberAfter(current ?? (list.cues.isEmpty ? nil : list.cues.count - 1))
@@ -1994,12 +1922,12 @@ final class ShowController {
         // Markers and phasers are stored only when they differ from what the list tracks just before.
         let before = existing.map { $0 - 1 } ?? ((list.cues.firstIndex { $0.number > cueNumber } ?? list.cues.count) - 1)
         let trackedMarkers = before >= 0 ? list.trackedMarkers(upTo: before) : [:]
-        let markerChanges = Dictionary(storage.markers.compactMap { m in
+        let markerChanges = Dictionary(liveShow.markers.compactMap { m in
             trackedMarkers[m.id] == m.spatial ? nil : (m.id, m.spatial)
         }, uniquingKeysWith: { a, _ in a })
         // Phasers another executor controls stay out of this list's cues.
         let others = storage.cueLists.filter { $0.id != listID }.reduce(into: Set<UUID>()) { $0.formUnion($1.ownedPhasers) }
-        let running = storage.phasers.filter { $0.running && !others.contains($0.id) }.map(\.id)
+        let running = liveShow.phasers.filter { $0.running && !others.contains($0.id) }.map(\.id)
         let trackedPhasers = before >= 0 ? list.trackedPhasers(upTo: before) ?? [] : []
         let phaserChange: [UUID]? = Set(running) == Set(trackedPhasers) ? nil : running
 
@@ -2039,7 +1967,7 @@ final class ShowController {
         guard number > 0, let li = show.cueLists.firstIndex(where: { $0.id == listID }),
               show.cueLists[li].index(ofNumber: number) == nil,
               let ci = show.cueLists[li].cues.firstIndex(where: { $0.id == cueID }) else { return false }
-        let currentID = playbacks[listID]?.cueIndex.map { show.cueLists[li].cues[$0].id }
+        let currentID = playback.cueIndex(of: listID).map { show.cueLists[li].cues[$0].id }
         var list = show.cueLists[li]
         var cue = list.cues.remove(at: ci)
         cue.number = number
@@ -2058,7 +1986,7 @@ final class ShowController {
     private func keepPlaying(_ listID: UUID, at cueID: UUID?) {
         guard let cueID, let index = storage.cueLists.first(where: { $0.id == listID })?.cues.firstIndex(where: { $0.id == cueID }),
               let cue = storage.cueLists.first(where: { $0.id == listID })?.cues[index] else { return }
-        playbacks[listID]?.relabel(index: index, cue: cue)
+        playback.relabel(list: listID, index: index, cue: cue)
     }
 
     func updateCue(list listID: UUID, cue cueID: UUID, _ change: (inout Cue) -> Void) {
@@ -2077,16 +2005,14 @@ final class ShowController {
         guard let li = show.cueLists.firstIndex(where: { $0.id == listID }),
               let ci = show.cueLists[li].cues.firstIndex(where: { $0.id == cueID }) else { return }
         show.cueLists[li].cues.remove(at: ci)
-        if let current = playbacks[listID]?.cueIndex, current >= show.cueLists[li].cues.count {
-            playbacks[listID]?.release()
-        }
+        playback.reconcile(list: show.cueLists[li])
     }
 
     func moveCue(list listID: UUID, cue cueID: UUID, by offset: Int) {
         guard let li = show.cueLists.firstIndex(where: { $0.id == listID }),
               let ci = show.cueLists[li].cues.firstIndex(where: { $0.id == cueID }),
               show.cueLists[li].cues.indices.contains(ci + offset) else { return }
-        let currentID = playbacks[listID]?.cueIndex.map { show.cueLists[li].cues[$0].id }
+        let currentID = playback.cueIndex(of: listID).map { show.cueLists[li].cues[$0].id }
         var list = show.cueLists[li]
         let a = list.cues[ci].number, b = list.cues[ci + offset].number
         list.cues[ci].number = b
@@ -2116,7 +2042,7 @@ final class ShowController {
 
     func deleteList(_ id: UUID) {
         guard show.cueLists.count > 1 else { return }
-        playbacks[id] = nil
+        playback.removeList(id)
         show.cueLists.removeAll { $0.id == id }
         if selectedListID == id { selectedListID = show.cueLists.first?.id }
     }
@@ -2127,6 +2053,7 @@ final class ShowController {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty else { return }
         commandHistory.append(trimmed)
+        if commandHistory.count > 200 { commandHistory.removeFirst() }
         do {
             var messages: [String] = []
             for command in try CommandParser.parse(trimmed) {
@@ -2178,23 +2105,23 @@ final class ShowController {
             return storeGroup(number: number)
         case .go(let list):
             guard let id = listID(number: list) else { throw fail("No existe la lista \(list ?? 0)") }
-            go(list: id)
+            execute(.go, on: id)
             return nil
         case .back(let list):
             guard let id = listID(number: list) else { throw fail("No existe la lista \(list ?? 0)") }
-            back(list: id)
+            execute(.back, on: id)
             return nil
         case .goto(let cue, let list):
             guard let id = listID(number: list), let l = self.list(id) else { throw fail("No existe la lista \(list ?? 0)") }
             guard let index = l.index(ofNumber: cue) else { throw fail("La lista \(l.name) no tiene cue \(Cue.format(cue))") }
-            fire(list: id, index: index)
+            execute(.fire(index: index), on: id)
             return nil
         case .off(let list):
             guard let id = listID(number: list) else { throw fail("No existe la lista \(list ?? 0)") }
-            off(list: id)
+            execute(.off, on: id)
             return nil
         case .clear:
-            clearProgrammer()
+            perform(.clear)
             return "Programmer limpio"
         case .follow(let marker):
             guard !selection.isEmpty else { throw fail("No hay selección") }
@@ -2202,7 +2129,7 @@ final class ShowController {
                 stopFollowingSelected()
                 return nil
             }
-            let markers = storage.markers
+            let markers = liveShow.markers
             guard markers.indices.contains(marker - 1) else { throw fail("No existe el marcador \(marker)") }
             followSelected(markers[marker - 1].id)
             return "Siguen a \(markers[marker - 1].name)"
@@ -2223,28 +2150,28 @@ final class ShowController {
             deleteGroup(storage.groups[n - 1].id)
             return "Grupo \(n) borrado"
         case .strobe(let division):
-            setStrobe(division)
+            perform(.strobe(division))
             return division.map { "Strobe \($0.label)" } ?? "Strobe apagado"
         case .chase(let division):
-            setChase(division)
+            perform(.chase(division))
             return division.map { "Chase \($0.label)" } ?? "Chase apagado"
         case .blinder(let on):
-            liveFX.blinder = on ?? !liveFX.blinder
+            perform(.blinder(on))
             return liveFX.blinder ? "Blinder" : "Blinder apagado"
         case .pulse(let division):
-            liveFX.pulse = division
+            perform(.pulse(division))
             return division.map { "Pulso \($0.label)" } ?? "Pulso apagado"
         case .sparkle(let division):
-            liveFX.sparkle = division
+            perform(.sparkle(division))
             return division.map { "Sparkle \($0.label)" } ?? "Sparkle apagado"
         case .kill(let on):
-            liveFX.kill = on ?? !liveFX.kill
+            perform(.kill(on))
             return liveFX.kill ? "Corte (FX a negro)" : "Corte apagado"
         case .colorFlash(let color):
-            liveFX.colorFlash = color
+            perform(.colorFlash(color))
             return color.map { "Flash \($0.title)" } ?? "Flash de color apagado"
         case .fxOff:
-            fxOff()
+            perform(.fxOff)
             return "FX apagados"
         case .cells(let cells, let odd):
             selectCells(cells, odd: odd)
@@ -2264,10 +2191,10 @@ final class ShowController {
 
     /// Runs a layout design operation on the open show; changes are one undo step.
     func applyDesign(_ request: [String: Any]) throws -> [String: Any] {
-        var copy = storage
-        var result = try DesignOps.apply(request, to: &copy, library: allProfiles)
-        if let op = request["op"] as? String, !DesignOps.readOnly.contains(op) {
-            show = copy
+        let change = try ConsoleCommand.Design(request).apply(to: liveShow, library: allProfiles)
+        var result = change.response
+        if let edited = change.edited {
+            show = edited
             result["show"] = fileURL?.lastPathComponent ?? "sin guardar"
         }
         return result
@@ -2279,7 +2206,7 @@ final class ShowController {
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json] + [UTType(filenameExtension: "gdtf")].compactMap { $0 }
         panel.allowsMultipleSelection = true
-        panel.message = "Elige perfiles GDTF (.gdtf), de Open Fixture Library (.json) o exportados por Foton"
+        panel.message = "Elige perfiles GDTF (.gdtf), de Open Fixture Library (.json) o exportados por STROB3"
         guard panel.runModal() == .OK else { return }
         var errors: [String] = []
         for url in panel.urls {
@@ -2304,7 +2231,7 @@ final class ShowController {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [UTType(filenameExtension: "mvr")].compactMap { $0 }
         panel.nameFieldStringValue = "\(showName).mvr"
-        panel.message = "El rig de Foton (luminarias, patch, posiciones y rotaciones) para Depence u otro software"
+        panel.message = "El rig de STROB3 (luminarias, patch, posiciones y rotaciones) para Depence u otro software"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try MVR.export(show.fixtures, layerName: showName).write(to: url)
@@ -2494,9 +2421,11 @@ final class ShowController {
 
     private func resetRuntime() {
         programmerStorage.clear()
-        playbacks = [:]
-        markerFade = nil
+        playback = PlaybackEngine()
+        held = HeldControls()
         outputFixtures = []
+        outputRevision &+= 1
+        pendingLiveFrame = true
         mixedFixtures = []
         selection = []
         selectedListID = storage.cueLists.first?.id
@@ -2505,24 +2434,36 @@ final class ShowController {
     }
 
     /// Replaces the whole show (no prompts): clean, no undo history.
-    private func replaceShow(_ newShow: Show, url: URL?) {
+    private func replaceShow(_ newShow: Show, url: URL?, recovering: Bool = false) {
+        isDemo = false
         restoring = true
         storage = newShow
         restoring = false
         fileURL = url
         structureRevision &+= 1
         resetRuntime()
-        markClean()
+        if recovering {
+            // Keep the only recovery copy until an explicit save or discard.
+            history = ShowHistory(recovering: true)
+            updateUndoFlags()
+        } else {
+            markClean()
+        }
     }
 
     /// Starts an empty show without asking (used to build the demo).
+    /// The sample show loaded on first launch: the UI tells the user, since its output starts off.
+    var isDemo = false
+    /// The user closed the first-light hint this session.
+    var startHintDismissed = false
+
     func startEmptyShow() {
         replaceShow(Show(), url: nil)
     }
 
     func markClean() {
-        hasUnsavedChanges = false
-        resetUndo()
+        history = ShowHistory()
+        updateUndoFlags()
         removeAutosave()
     }
 
@@ -2557,7 +2498,7 @@ final class ShowController {
             return false
         }
         do {
-            replaceShow(try JSONDecoder().decode(Show.self, from: Data(contentsOf: url)), url: url)
+            replaceShow(try ShowFile.decode(Data(contentsOf: url)), url: url)
             noteRecent(url)
             return true
         } catch {
@@ -2579,10 +2520,11 @@ final class ShowController {
         }
         guard let url else { return false }
         do {
-            try ShowFile.encode(show).write(to: url, options: .atomic)
+            try ShowFile.encode(document).write(to: url, options: .atomic)
             fileURL = url
             noteRecent(url)
-            hasUnsavedChanges = false
+            history.markSaved()
+            updateUndoFlags()
             removeAutosave()
             return true
         } catch {
@@ -2678,7 +2620,7 @@ final class ShowController {
         gamepad.start(self)
         djlink.onMasterBeat = { [weak self] bpm, beatInBar in
             guard let self, self.storage.showlist.followMasterBPM, bpm > 20 else { return }
-            self.storage.bpm = (bpm * 10).rounded() / 10
+            self.playback.followTempo((bpm * 10).rounded() / 10)
             self.clock.align(toBeatInBar: beatInBar)
             self.lastMasterBeat = self.now
         }
@@ -2691,21 +2633,20 @@ final class ShowController {
         loadDemo()
     }
 
-    /// Writes unsaved changes to Application Support so a crash or force quit doesn't lose them.
-    private func autosave() {
-        guard hasUnsavedChanges else { return }
-        do {
-            try JSONEncoder().encode(storage).write(to: Self.autosaveURL, options: .atomic)
-            UserDefaults.standard.set(fileURL?.path ?? "", forKey: Self.autosaveSourceKey)
-        } catch {
-            // Best effort; the next tick tries again.
+    private(set) var autosaveError: String?
+    @ObservationIgnored private lazy var recovery: ShowAutosave = ShowAutosave(url: Self.autosaveURL, sourceKey: Self.autosaveSourceKey) { [weak self] in
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.autosaveError = self.recovery.lastError
         }
     }
 
-    private func removeAutosave() {
-        try? FileManager.default.removeItem(at: Self.autosaveURL)
-        UserDefaults.standard.removeObject(forKey: Self.autosaveSourceKey)
+    private func autosave() {
+        guard hasUnsavedChanges else { return }
+        recovery.schedule(storage, source: fileURL)
     }
+
+    private func removeAutosave() { recovery.remove() }
 
     /// An autosave left behind means the last session ended with unsaved changes.
     private func recoverAutosave() -> Bool {
@@ -2715,18 +2656,22 @@ final class ShowController {
         let name = source?.deletingPathExtension().deletingPathExtension().lastPathComponent ?? "Sin título"
         let a = NSAlert()
         a.messageText = "Hay cambios sin guardar de la sesión anterior"
-        a.informativeText = "Foton se cerró con cambios sin guardar en «\(name)». ¿Quieres recuperarlos?"
+        a.informativeText = "STROB3 se cerró con cambios sin guardar en «\(name)». ¿Quieres recuperarlos?"
         a.addButton(withTitle: "Recuperar")
         a.addButton(withTitle: "Descartar")
-        guard a.runModal() == .alertFirstButtonReturn,
-              let recovered = try? JSONDecoder().decode(Show.self, from: Data(contentsOf: url)) else {
+        if a.runModal() == .alertSecondButtonReturn {
             removeAutosave()
             return false
         }
-        replaceShow(recovered, url: source)
-        hasUnsavedChanges = true // still needs saving
-        autosave()
-        return true
+        do {
+            let recovered = try ShowFile.decode(Data(contentsOf: url))
+            replaceShow(recovered, url: source, recovering: true)
+            return true
+        } catch {
+            let preserved = recovery.preserveUnreadable()
+            alert("No se pudo recuperar el show", error.localizedDescription + "\n\nArchivo conservado en " + preserved.path)
+            return false
+        }
     }
 
     private func alert(_ title: String, _ message: String) {

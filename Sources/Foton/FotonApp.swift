@@ -25,7 +25,7 @@ struct FotonApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Foton") {
+        WindowGroup("STROB3") {
             ContentView()
                 .environment(controller)
                 .frame(minWidth: 1200, minHeight: 720)
@@ -38,7 +38,7 @@ struct FotonApp: App {
         .defaultSize(width: 1560, height: 940)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("Acerca de Foton") {
+                Button("Acerca de STROB3") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [
                         .credits: NSAttributedString(string: ProDJLinkNotice.full,
                                                      attributes: [.font: NSFont.systemFont(ofSize: 10)])
@@ -76,17 +76,17 @@ struct FotonApp: App {
                 Button(controller.workMode == .show ? "Modo Diseño" : "Modo Show") { controller.toggleWorkMode() }
                     .keyboardShortcut("s", modifiers: [.command, .option])
                 Divider()
-                Button("GO") { controller.go() }.keyboardShortcut("g")
-                Button("Atrás") { controller.back() }.keyboardShortcut("g", modifiers: [.command, .shift])
+                Button("GO") { controller.perform(.go(list: nil)) }.keyboardShortcut("g")
+                Button("Atrás") { controller.perform(.back(list: nil)) }.keyboardShortcut("g", modifiers: [.command, .shift])
                 Button("Terminar fade") { controller.finishFade() }.keyboardShortcut(".", modifiers: [.command])
-                Button("Clear programmer") { controller.clearProgrammer() }.keyboardShortcut("k")
+                Button("Clear programmer") { controller.perform(.clear) }.keyboardShortcut("k")
                 Divider()
                 Button("Grabar cue") { controller.storeCue() }.keyboardShortcut("r")
-                Button("Off lista seleccionada") { controller.off() }
+                Button("Off lista seleccionada") { controller.perform(.off(list: nil)) }
                 Divider()
                 Button("Hoja de cues") { controller.showPane(.cues) }.keyboardShortcut("e", modifiers: [.command, .shift])
                 Button("DJ Link") { controller.showPane(.djlink) }.keyboardShortcut("j", modifiers: [.command, .shift])
-                Button("Tap tempo") { controller.tap() }.keyboardShortcut("t", modifiers: [.command, .option])
+                Button("Tap tempo") { controller.perform(.tap) }.keyboardShortcut("t", modifiers: [.command, .option])
                 Divider()
                 Button(controller.remote.mapMode ? "Salir del modo mapeo MIDI" : "Modo mapeo MIDI") { controller.remote.mapMode.toggle() }
                     .keyboardShortcut("m", modifiers: [.command, .shift])
@@ -115,7 +115,7 @@ struct FotonApp: App {
                 Button("Invertir selección") { controller.invertSelection() }.keyboardShortcut("i", modifiers: [.command, .shift])
                 Button("Seleccionar mismo tipo") { controller.selectSameType() }
                 Divider()
-                Toggle("Highlight", isOn: Binding(get: { controller.highlight }, set: { controller.highlight = $0 }))
+                Toggle("Highlight", isOn: Binding(get: { controller.highlight }, set: { controller.perform(.highlight($0)) }))
                     .keyboardShortcut("h", modifiers: [.command, .shift])
                 Button("Locate") { controller.locate() }.keyboardShortcut("l", modifiers: [.command, .shift])
                 Button("Seguir marcador activo") { controller.followSelected() }
@@ -123,7 +123,7 @@ struct FotonApp: App {
                 Button("Dejar de seguir") { controller.stopFollowingSelected() }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
                 Divider()
-                Button(controller.blackout ? "Quitar blackout" : "Blackout") { controller.blackout.toggle() }
+                Button(controller.blackout ? "Quitar blackout" : "Blackout") { controller.perform(.blackout(nil)) }
                     .keyboardShortcut("b")
             }
         }

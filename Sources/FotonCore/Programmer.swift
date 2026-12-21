@@ -12,7 +12,7 @@ public enum FeatureGroup: String, Codable, CodingKeyRepresentable, CaseIterable,
     public var number: Int { Self.allCases.firstIndex(of: self)! + 1 }
 
     public init?(number: Int) {
-        guard Self.allCases.indices.contains(number - 1) else { return nil }
+        guard number > 0, number <= Self.allCases.count else { return nil }
         self = Self.allCases[number - 1]
     }
 }

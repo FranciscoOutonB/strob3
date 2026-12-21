@@ -51,7 +51,7 @@ private struct CueTable: View {
         Table(list.cues, selection: $selection) {
             TableColumn("") { (cue: Cue) in
                 let index = list.cues.firstIndex { $0.id == cue.id }
-                Button { if let index { controller.fire(list: list.id, index: index) } } label: {
+                Button { if let index { controller.execute(.fire(index: index), on: list.id) } } label: {
                     Image(systemName: index == current ? "play.fill" : "play")
                         .foregroundStyle(index == current ? Color.green : .secondary)
                 }

@@ -80,7 +80,7 @@ struct Stage3DView: View {
                     }
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .help("Calidad del 3D: \(quality.rawValue). Bájala si Foton se siente lento")
+                    .help("Calidad del 3D: \(quality.rawValue). Bájala si STROB3 se siente lento")
                     Divider().frame(height: 16)
                     ForEach(CameraPreset.allCases, id: \.self) { preset in
                         Button { request = CameraRequest(preset: preset) } label: { Image(systemName: preset.icon) }
@@ -148,7 +148,13 @@ private struct SceneRepresentable: NSViewRepresentable {
         private(set) var quality = PrevisQuality.medium
         /// What the scene shows now; when nothing changed the frame is skipped.
         private var syncedFixtures: [Fixture] = []
-        private var syncedExtras: [AnyHashable] = []
+        private var syncedRevision: Int?
+        private var syncedMaster = -1.0
+        private var syncedHaze = -1.0
+        private var syncedSelection: Set<UUID> = []
+        private var syncedMarkers: [Marker] = []
+        private var syncedPositions: [UUID: Vec3] = [:]
+        private var syncedActiveMarker: UUID?
         var lastRequest: CameraRequest?
         private var markerNodes: [UUID: SCNNode] = [:]
         private var nodes: [UUID: FixtureNodes] = [:]
@@ -181,8 +187,6 @@ private struct SceneRepresentable: NSViewRepresentable {
             let root: SCNNode
             let body: SCNNode
             let heads: [Head]
-            /// Profile and mode the nodes were built for (rebuilt when they change).
-            let signature: String
         }
 
         init(controller: ShowController, cellID: UUID?) {
@@ -208,6 +212,8 @@ private struct SceneRepresentable: NSViewRepresentable {
             for (_, n) in nodes { remove(n) }
             nodes = [:]
             syncedFixtures = []
+            syncedRevision = nil
+            lastSync = 0
             timer?.invalidate()
             timer = Timer.commonModes(interval: 1 / q.syncRate) { [weak self] _ in
                 MainActor.assumeIsolated { self?.sync() }
@@ -335,6 +341,8 @@ private struct SceneRepresentable: NSViewRepresentable {
                 node.eulerAngles.y = -area.rotation * .pi / 180
                 venueNode.addChildNode(node)
             }
+            let paths = Set(venue.models.map(\.path))
+            modelCache = modelCache.filter { paths.contains($0.key) }
             for model in venue.models {
                 guard let source = loadModel(model.path) else { continue }
                 let node = source.clone()
@@ -355,10 +363,6 @@ private struct SceneRepresentable: NSViewRepresentable {
         }
 
         // MARK: Fixtures
-
-        private static func signature(_ f: Fixture) -> String {
-            "\(f.profile.id)#\(f.modeIndex)" + (f.stripPath.map { "#\($0.hashValue)" } ?? "")
-        }
 
         /// A drawn LED strip: a thin profile along its line and one small emitter per pixel (no beams, no lights).
         private func makeStripNodes(for f: Fixture) -> FixtureNodes {
@@ -398,7 +402,7 @@ private struct SceneRepresentable: NSViewRepresentable {
                 heads.append(Head(pivot: pivot, beam: SCNNode(), cone: Self.noBeam, lens: lens, light: nil, local: p, cell: i + 1))
             }
             scene.rootNode.addChildNode(root)
-            return FixtureNodes(root: root, body: body, heads: heads, signature: Self.signature(f))
+            return FixtureNodes(root: root, body: body, heads: heads)
         }
 
         /// Stand-in cone for strip pixels, which have no beam.
@@ -472,7 +476,7 @@ private struct SceneRepresentable: NSViewRepresentable {
                 heads.append(Head(pivot: pivot, beam: beam, cone: cone, lens: lens, light: light, local: SIMD3(offset, 0, 0), cell: cell))
             }
             scene.rootNode.addChildNode(root)
-            return FixtureNodes(root: root, body: body, heads: heads, signature: Self.signature(f))
+            return FixtureNodes(root: root, body: body, heads: heads)
         }
 
         private func remove(_ n: FixtureNodes) {
@@ -504,7 +508,8 @@ private struct SceneRepresentable: NSViewRepresentable {
             let now = ProcessInfo.processInfo.systemUptime
             if controller.workMode == .show, now - lastSync < 1.0 / 15 - 0.004 { return }
             lastSync = now
-            if controller.show.venue != builtVenue { buildVenue(controller.show.venue) }
+            let show = controller.show
+            if show.venue != builtVenue { buildVenue(show.venue) }
             if let pov = view?.pointOfView {
                 let t = pov.simdWorldTransform
                 func v(_ c: SIMD4<Float>) -> SIMD3<Double> { SIMD3(Double(c.x), Double(c.y), Double(c.z)) }
@@ -513,59 +518,61 @@ private struct SceneRepresentable: NSViewRepresentable {
             }
             frames += 1
             if frames % 30 == 0 { saveCamera() }
-            let show = controller.show
             let master = controller.blackout ? 0 : controller.grandMaster
-            let fixtures = controller.outputFixtures
-            // Skip the frame when nothing visible changed (the camera is SceneKit's own business).
-            let extras: [AnyHashable] = [master, haze, controller.selection, controller.markerPositions.count,
-                                         controller.activeMarkerID, show.markers.count, controller.structureRevision]
-            let markersMoving = show.markers.contains { $0.spatial.effect != .none }
-            if fixtures == syncedFixtures, extras == syncedExtras, !markersMoving, !nodes.isEmpty || fixtures.isEmpty {
-                return
-            }
-            syncedFixtures = fixtures
-            syncedExtras = extras
-            let ids = Set(fixtures.map(\.id))
-            for (id, n) in nodes where !ids.contains(id) {
-                remove(n)
-                nodes[id] = nil
-            }
+            let selection = controller.selection
+            let lightingChanged = master != syncedMaster || haze != syncedHaze
+            let fixturesChanged = controller.outputRevision != syncedRevision
+            let markersChanged = syncedMarkers != show.markers || syncedPositions != controller.markerPositions
+                || syncedActiveMarker != controller.activeMarkerID
+            guard fixturesChanged || lightingChanged || selection != syncedSelection || markersChanged else { return }
+
             SCNTransaction.begin()
             SCNTransaction.disableActions = true
-            for marker in show.markers {
-                let node = markerNodes[marker.id] ?? {
-                    let n = SCNNode(geometry: SCNSphere(radius: 0.08))
-                    n.name = nil
-                    scene.rootNode.addChildNode(n)
-                    markerNodes[marker.id] = n
-                    return n
-                }()
-                node.geometry?.firstMaterial?.emission.contents = NSColor(hue: marker.hue, saturation: 0.9, brightness: 1, alpha: 1)
-                node.scale = marker.id == controller.activeMarkerID ? SCNVector3(1.6, 1.6, 1.6) : SCNVector3(1, 1, 1)
-                let p = controller.markerPositions[marker.id] ?? marker.spatial.center
-                node.position = SCNVector3(p.x, p.y, p.z)
+            defer { SCNTransaction.commit() }
+            if markersChanged {
+                updateMarkers(show.markers)
+                syncedMarkers = show.markers
+                syncedPositions = controller.markerPositions
+                syncedActiveMarker = controller.activeMarkerID
             }
-            let markerIDs = Set(show.markers.map(\.id))
-            for (id, node) in markerNodes where !markerIDs.contains(id) {
-                node.removeFromParentNode()
-                markerNodes[id] = nil
-            }
-
-            let hazeLevel = haze
-            for f in fixtures {
-                if let old = nodes[f.id], old.signature != Self.signature(f) {
-                    remove(old)
-                    nodes[f.id] = nil
+            guard fixturesChanged || lightingChanged || selection != syncedSelection else { return }
+            let fixtures = controller.outputFixtures
+            let reordered = fixturesChanged && !fixtures.elementsEqual(syncedFixtures, by: { $0.id == $1.id })
+            var previous: [UUID: Fixture] = [:]
+            if reordered {
+                previous = Dictionary(syncedFixtures.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+                let ids = Set(fixtures.map(\.id))
+                for (id, n) in nodes where !ids.contains(id) {
+                    remove(n)
+                    nodes[id] = nil
                 }
-                let n = nodes[f.id] ?? makeNodes(for: f)
-                nodes[f.id] = n
-                let orientation = Spatial.orientation(f.rotation)
-                n.root.simdPosition = SIMD3<Float>(f.position.simd)
-                n.root.simdOrientation = simd_quatf(vector: SIMD4<Float>(orientation.vector))
-                n.body.geometry?.firstMaterial?.emission.contents =
-                    controller.selection.contains(f.id) ? NSColor.controlAccentColor.withAlphaComponent(0.6) : NSColor.black
-
+            }
+            let hazeLevel = haze
+            for (index, f) in fixtures.enumerated() {
+                let old = reordered ? previous[f.id] : syncedFixtures[index]
+                let selected = selection.contains(f.id)
+                let delta = PrevisDelta.changes(from: old, to: f, selectionChanged: selected != syncedSelection.contains(f.id),
+                                                lightingChanged: lightingChanged)
+                guard !delta.isEmpty else { continue }
+                if delta.contains(.rebuild), let old = nodes.removeValue(forKey: f.id) { remove(old) }
+                let n: FixtureNodes
+                if let existing = nodes[f.id] { n = existing }
+                else {
+                    n = makeNodes(for: f)
+                    nodes[f.id] = n
+                }
+                if delta.contains(.selection) {
+                    n.body.geometry?.firstMaterial?.emission.contents =
+                        selected ? NSColor.controlAccentColor.withAlphaComponent(0.6) : NSColor.black
+                }
+                guard delta.contains(.aim) || delta.contains(.appearance) else { continue }
+                let orientation = delta.contains(.aim) ? Spatial.orientation(f.rotation) : nil
+                if delta.contains(.mount), let orientation {
+                    n.root.simdPosition = SIMD3<Float>(f.position.simd)
+                    n.root.simdOrientation = simd_quatf(vector: SIMD4<Float>(orientation.vector))
+                }
                 if f.isStrip {
+                    guard delta.contains(.appearance) else { continue }
                     for head in n.heads {
                         let rgb = f.stripPixelColor(cell: head.cell ?? 1) * master
                         head.lens.geometry?.firstMaterial?.diffuse.contents = NSColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: 1)
@@ -573,28 +580,34 @@ private struct SceneRepresentable: NSViewRepresentable {
                     continue
                 }
                 let mode = f.mode
-                let hasMaster = zip(mode.channels, mode.cells).contains { $0.kind == .intensity && $1 == nil }
-                let hasColor = mode.has(.red) || mode.has(.cyan)
-                let half = f.beamAngle / 2 * .pi / 180
-                let gobo = f.goboIndex
+                let hasMaster = mode.hasMasterDimmer
+                let hasColor = delta.contains(.appearance) && (mode.has(.red) || mode.has(.cyan))
+                let slope = orientation == nil ? 0 : tan(f.beamAngle * .pi / 360)
+                let gobo = delta.contains(.appearance) ? f.goboIndex : nil
                 for head in n.heads {
                     let cellState = head.cell.flatMap { f.state.cells[$0] }
-                    // Same logic as the DMX output: per-cell values, else the whole fixture.
-                    let logicalPan = cellState?.pan ?? f.state.pan
-                    let logicalTilt = cellState?.tilt ?? f.state.tilt
-                    let pan = f.invertPan ? -logicalPan : logicalPan
-                    let tilt = f.invertTilt ? -logicalTilt : logicalTilt
-                    let local = Spatial.localDirection(pan: pan, tilt: tilt)
-                    head.pivot.simdOrientation = simd_quatf(from: SIMD3(0, -1, 0), to: SIMD3<Float>(local))
+                    if let orientation {
+                        // Same logic as the DMX output: per-cell values, else the whole fixture.
+                        let logicalPan = cellState?.pan ?? f.state.pan
+                        let logicalTilt = cellState?.tilt ?? f.state.tilt
+                        let pan = f.invertPan ? -logicalPan : logicalPan
+                        let tilt = f.invertTilt ? -logicalTilt : logicalTilt
+                        let local = Spatial.localDirection(pan: pan, tilt: tilt)
+                        head.pivot.simdOrientation = simd_quatf(from: SIMD3(0, -1, 0), to: SIMD3<Float>(local))
 
-                    // Beam length: until it hits the floor, else 14 m.
-                    let worldDir = orientation.act(local)
-                    let origin = f.position.simd + orientation.act(head.local)
-                    let length = worldDir.y < -0.01 ? min(origin.y / -worldDir.y, 60) : 14
-                    head.cone.height = CGFloat(length)
-                    head.cone.bottomRadius = CGFloat(length * tan(half))
-                    head.beam.position = SCNVector3(0, -length / 2, 0)
-
+                        // Beam length: until it hits the floor, else 14 m.
+                        let worldDir = orientation.act(local)
+                        let origin = f.position.simd + orientation.act(head.local)
+                        let length = worldDir.y < -0.01 ? min(origin.y / -worldDir.y, 60) : 14
+                        head.cone.height = CGFloat(length)
+                        head.cone.bottomRadius = CGFloat(length * slope)
+                        head.beam.position = SCNVector3(0, -length / 2, 0)
+                        if let light = head.light {
+                            light.spotOuterAngle = CGFloat(f.beamAngle)
+                            light.spotInnerAngle = CGFloat(f.beamAngle * 0.6)
+                        }
+                    }
+                    guard delta.contains(.appearance) else { continue }
                     let cellLevel = head.cell.map { _ in cellState?.values[.intensity] ?? (hasMaster ? 1 : f.state[.intensity]) }
                     let level = (head.cell == nil ? f.state[.intensity]
                                  : (hasMaster ? f.state[.intensity] * (cellLevel ?? 1) : cellLevel ?? 0)) * master
@@ -611,8 +624,6 @@ private struct SceneRepresentable: NSViewRepresentable {
                         light.color = NSColor(red: rgb.x, green: rgb.y, blue: rgb.z, alpha: 1)
                         // A bar's single light stands for all its cells.
                         light.intensity = CGFloat(level * (head.cell == nil ? 1500 : 900))
-                        light.spotOuterAngle = CGFloat(f.beamAngle)
-                        light.spotInnerAngle = CGFloat(f.beamAngle * 0.6)
                         if let gobo {
                             if light.gobo?.contents == nil || (light.gobo?.contents as? NSImage) !== Gobo.image(gobo) {
                                 light.gobo?.contents = Gobo.image(gobo)
@@ -624,7 +635,32 @@ private struct SceneRepresentable: NSViewRepresentable {
                     }
                 }
             }
-            SCNTransaction.commit()
+            syncedFixtures = fixtures
+            syncedRevision = controller.outputRevision
+            syncedSelection = selection
+            syncedMaster = master
+            syncedHaze = haze
+        }
+
+        private func updateMarkers(_ markers: [Marker]) {
+            for marker in markers {
+                let node = markerNodes[marker.id] ?? {
+                    let n = SCNNode(geometry: SCNSphere(radius: 0.08))
+                    n.name = nil
+                    scene.rootNode.addChildNode(n)
+                    markerNodes[marker.id] = n
+                    return n
+                }()
+                node.geometry?.firstMaterial?.emission.contents = NSColor(hue: marker.hue, saturation: 0.9, brightness: 1, alpha: 1)
+                node.scale = marker.id == controller.activeMarkerID ? SCNVector3(1.6, 1.6, 1.6) : SCNVector3(1, 1, 1)
+                let p = controller.markerPositions[marker.id] ?? marker.spatial.center
+                node.position = SCNVector3(p.x, p.y, p.z)
+            }
+            let markerIDs = Set(markers.map(\.id))
+            for (id, node) in markerNodes where !markerIDs.contains(id) {
+                node.removeFromParentNode()
+                markerNodes[id] = nil
+            }
         }
 
         @objc func clicked(_ gesture: NSClickGestureRecognizer) {

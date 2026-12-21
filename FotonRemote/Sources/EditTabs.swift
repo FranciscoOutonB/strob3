@@ -11,7 +11,7 @@ struct EditOnlyInShowMode: View {
     var body: some View {
         ContentUnavailableView("Disponible en «Show en esta iPad»",
                                systemImage: "ipad.landscape",
-                               description: Text("En modo control remoto, \(what) se editan en Foton en la Mac."))
+                               description: Text("En modo control remoto, \(what) se editan en STROB3 en la Mac."))
             .foregroundStyle(Palette.dim)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

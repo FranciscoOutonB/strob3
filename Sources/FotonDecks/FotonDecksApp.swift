@@ -23,7 +23,7 @@ struct FotonDecksApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Foton Decks") {
+        WindowGroup("STROB3 Decks") {
             RigView()
                 .environment(rig)
                 .onAppear { KeyboardControl.shared.install(rig) }
@@ -33,7 +33,7 @@ struct FotonDecksApp: App {
         .windowToolbarStyle(.unified)
         .commands {
             CommandGroup(replacing: .appInfo) {
-                Button("Acerca de Foton Decks") {
+                Button("Acerca de STROB3 Decks") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [
                         .credits: NSAttributedString(string: ProDJLinkNotice.full,
                                                      attributes: [.font: NSFont.systemFont(ofSize: 10)])
@@ -124,7 +124,7 @@ struct RigView: View {
                     ForEach(rig.interfaces) { Text("\($0.name) · \($0.address)").tag(Optional($0.name)) }
                 }
                 .fixedSize()
-                .help("Red por la que salen los paquetes (la misma que usa Foton o los equipos que escuchan)")
+                .help("Red por la que salen los paquetes (la misma que usa STROB3 o los equipos que escuchan)")
                 Picker("Pitch", selection: $rig.pitchRange) {
                     ForEach([6.0, 10, 16, 100], id: \.self) { Text($0 == 100 ? "WIDE" : "±\(Int($0))%").tag($0) }
                 }

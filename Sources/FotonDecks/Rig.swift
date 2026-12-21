@@ -52,14 +52,14 @@ final class DeckRig {
     static let networkName = "Foton Deck"
 
     static let library: [LibraryTrack] = [
-        LibraryTrack(id: 1001, title: "Acid Rain", artist: "Foton Decks", bpm: 128, seconds: 360),
-        LibraryTrack(id: 1002, title: "Warehouse Tool", artist: "Foton Decks", bpm: 124, seconds: 420),
-        LibraryTrack(id: 1003, title: "Peak Time Driver", artist: "Foton Decks", bpm: 132, seconds: 300),
-        LibraryTrack(id: 1004, title: "Breaks Roller", artist: "Foton Decks", bpm: 136, seconds: 330),
-        LibraryTrack(id: 1005, title: "Deep Hour", artist: "Foton Decks", bpm: 118, seconds: 480),
-        LibraryTrack(id: 1006, title: "Trance Lift", artist: "Foton Decks", bpm: 138, seconds: 390),
-        LibraryTrack(id: 1007, title: "Hard Groove", artist: "Foton Decks", bpm: 145, seconds: 280),
-        LibraryTrack(id: 1008, title: "Minimal Loop", artist: "Foton Decks", bpm: 126, seconds: 540),
+        LibraryTrack(id: 1001, title: "Acid Rain", artist: "STROB3 Decks", bpm: 128, seconds: 360),
+        LibraryTrack(id: 1002, title: "Warehouse Tool", artist: "STROB3 Decks", bpm: 124, seconds: 420),
+        LibraryTrack(id: 1003, title: "Peak Time Driver", artist: "STROB3 Decks", bpm: 132, seconds: 300),
+        LibraryTrack(id: 1004, title: "Breaks Roller", artist: "STROB3 Decks", bpm: 136, seconds: 330),
+        LibraryTrack(id: 1005, title: "Deep Hour", artist: "STROB3 Decks", bpm: 118, seconds: 480),
+        LibraryTrack(id: 1006, title: "Trance Lift", artist: "STROB3 Decks", bpm: 138, seconds: 390),
+        LibraryTrack(id: 1007, title: "Hard Groove", artist: "STROB3 Decks", bpm: 145, seconds: 280),
+        LibraryTrack(id: 1008, title: "Minimal Loop", artist: "STROB3 Decks", bpm: 126, seconds: 540),
     ]
 
     var interfaceName = UserDefaults.standard.string(forKey: "interface") {

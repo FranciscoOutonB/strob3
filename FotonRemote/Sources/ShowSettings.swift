@@ -1,5 +1,6 @@
 import FotonCore
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 extension UTType {
@@ -48,7 +49,7 @@ struct ShowSections: View {
         } header: {
             Text("Show")
         } footer: {
-            Text("Abre el .json o .foton que guarda Foton en la Mac (Archivos, iCloud Drive o AirDrop). Guardar lo escribe en el mismo archivo, sin perder nada, para que vuelva a abrir igual en la Mac.")
+            Text("Abre el .json o .foton que guarda STROB3 en la Mac (Archivos, iCloud Drive o AirDrop). Guardar lo escribe en el mismo archivo, sin perder nada, para que vuelva a abrir igual en la Mac.")
         }
 
         Section {
@@ -70,9 +71,9 @@ struct ShowSections: View {
             }
             .disabled(macAddress.trimmingCharacters(in: .whitespaces).isEmpty || receiving)
         } header: {
-            Text("Recibir de Foton (Mac)")
+            Text("Recibir de STROB3 (Mac)")
         } footer: {
-            Text("En Foton: Ajustes → Control remoto → control web encendido (puerto 8080 por defecto). La iPad descarga el show abierto en la Mac.")
+            Text("En STROB3: Ajustes → Control remoto → control web encendido (puerto 8080 por defecto). La iPad descarga el show abierto en la Mac.")
         }
         .onAppear {
             if macAddress.isEmpty, let mac = link.macHost { macAddress = mac }
@@ -93,12 +94,44 @@ struct ShowSections: View {
                 .keyboardType(.numbersAndPunctuation)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
-            LabeledContent("Frames enviados", value: "\(host.framesSent)")
             if let error = host.outputError { Text(error).font(.footnote).foregroundStyle(.red) }
         } header: {
             Text("Salida DMX")
         } footer: {
-            Text("Art-Net o sACN, con el mismo render que Foton, a 40 cuadros por segundo desde su propio hilo. La interfaz del show es la de la Mac; aquí elige la de la iPad (Wi-Fi o adaptador Ethernet).")
+            Text("Art-Net o sACN, con el mismo render que STROB3, a 40 cuadros por segundo desde su propio hilo. La interfaz del show es la de la Mac; aquí elige la de la iPad (Wi-Fi o adaptador Ethernet).")
+        }
+
+        Section {
+            TimelineView(.periodic(from: .now, by: 0.5)) { _ in
+                let output = host.outputStatistics
+                VStack(spacing: 9) {
+                    if let render = host.renderMetrics {
+                        LabeledContent("Motor") { Text("\(render.hz, specifier: "%.1f") Hz") }
+                        LabeledContent("Render medio / pico") {
+                            Text("\(render.meanMS, specifier: "%.2f") / \(render.peakMS, specifier: "%.2f") ms")
+                        }
+                        LabeledContent("Carga del motor") { Text("\(render.load * 100, specifier: "%.1f") %") }
+                        ProgressView(value: min(render.load, 1))
+                            .tint(render.load >= 1 ? .red : .accentColor)
+                    } else { Text("Midiendo el motor…") }
+                    Divider()
+                    if let timing = output.timing {
+                        LabeledContent("Salida DMX") { Text("\(timing.hz, specifier: "%.1f") Hz") }
+                        if let jitter = timing.peakJitterMS {
+                            LabeledContent("Jitter máximo") { Text("\(jitter, specifier: "%.2f") ms") }
+                        }
+                    } else { LabeledContent("Salida DMX", value: "Sin muestra") }
+                    LabeledContent("Frames enviados", value: "\(output.sent)")
+                    LabeledContent("De ellos, repetidos", value: "\(output.repeated)")
+                    LabeledContent("Descartados por congestión", value: "\(output.dropped)")
+                    LabeledContent("Frames con error", value: "\(output.failed)")
+                }
+                .monospacedDigit()
+            }
+        } header: {
+            Text("Rendimiento en vivo")
+        } footer: {
+            Text("La carga indica cuánto de los 25 ms disponibles por cuadro usa el render medio. El jitter mide la mayor desviación del intervalo entre envíos.")
         }
 
         AudioSection()
@@ -142,26 +175,35 @@ struct AudioSection: View {
         } footer: {
             Text(host.audioSource == .osc
                  ? "En el plugin R3NE Bands, manda a la IP de esta iPad y a este puerto."
-                 : "Las bandas mueven las reglas de audio del show (dimmers de grupos, executors, phasers, master, blinder, strobe, GO), igual que en Foton.")
+                 : "Las bandas mueven las reglas de audio del show (dimmers de grupos, executors, phasers, master, blinder, strobe, GO), igual que en STROB3.")
         }
         .onAppear { refreshInputs() }
         .onChange(of: host.audioSource) { _, _ in refreshInputs() }
 
         Section {
-            if AbletonLinkService.isAvailable {
-                @Bindable var link = host.abletonLink
-                Toggle("Ableton Link", isOn: $link.enabled)
-                if link.enabled {
-                    LabeledContent("Apps en la sesión", value: "\(link.peers)")
-                    if let bpm = link.sessionBPM { LabeledContent("Tempo", value: String(format: "%.1f BPM", bpm)) }
+            @Bindable var link = host.abletonLink
+            if AbletonLinkService.usesSettingsPane {
+                // Ableton's guidelines: a row named «Ableton Link» with its state, opening their settings pane.
+                NavigationLink {
+                    AbletonLinkPane(service: host.abletonLink)
+                        .navigationTitle("Ableton Link")
+                        .navigationBarTitleDisplayMode(.inline)
+                } label: {
+                    LabeledContent("Ableton Link", value: link.enabled ? "Activado" : "Desactivado")
                 }
+            } else if AbletonLinkService.isAvailable {
+                Toggle("Ableton Link", isOn: $link.enabled)
             } else {
                 Text("Esta compilación no incluye Ableton Link.").foregroundStyle(.secondary)
             }
+            if link.enabled {
+                LabeledContent("Apps en la sesión", value: "\(link.peers)")
+                if let bpm = link.sessionBPM { LabeledContent("Tempo", value: String(format: "%.1f BPM", bpm)) }
+            }
         } header: {
-            Text("Tempo")
+            Text("Sincronía")
         } footer: {
-            Text("Ableton Link comparte tempo y fase con Live, Resolume o R3NE. Solo se incluye si su SDK para iOS está en Vendor/AbletonLink-iOS (ver LEGAL.md).")
+            Text("Ableton Link comparte tempo y fase con Live, Resolume, R3NE y otras apps en la misma red.")
         }
     }
 
@@ -210,4 +252,19 @@ extension View {
                           document: exportDocument.wrappedValue, contentType: .json,
                           defaultFilename: "\(host.showName).foton") { _ in }
     }
+}
+
+/// Ableton's own Link settings pane, from LinkKit.
+struct AbletonLinkPane: UIViewControllerRepresentable {
+    let service: AbletonLinkService
+
+    func makeUIViewController(context: Context) -> UIViewController {
+        #if canImport(LinkKit)
+        service.makeSettingsController() ?? UIViewController()
+        #else
+        UIViewController()
+        #endif
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {}
 }

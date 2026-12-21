@@ -9,3 +9,11 @@ Vendor/AbletonLink/*
 
 # Xcode
 xcuserdata/
+
+# Local, per-developer files
+FotonRemote/Local.xcconfig
+.mcp.json
+.claude/
+
+# LinkKit (Ableton Link SDK for iOS): its license forbids redistributing the SDK. ./scripts/linkkit.sh installs it.
+Vendor/LinkKit/

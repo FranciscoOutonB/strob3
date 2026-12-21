@@ -83,6 +83,11 @@ public struct DBMessage: Equatable, Sendable {
         return out
     }
 
+    /// Largest blob or string a peer may announce. Lengths come off the network, and without a cap one packet
+    /// could make us allocate gigabytes. Artwork and waveforms stay well under 16 MB.
+    static let maxBlob = 16 << 20
+    static let maxString = 1 << 16
+
     /// Reads one message using `read(n)`, which must return exactly n bytes (or throw).
     public static func read(_ read: (Int) throws -> [UInt8]) throws -> DBMessage {
         func field() throws -> DBField {
@@ -92,9 +97,13 @@ public struct DBMessage: Equatable, Sendable {
             case 0x0F: return .number1(UInt8(try number(1)))
             case 0x10: return .number2(UInt16(try number(2)))
             case 0x11: return .number4(try number(4))
-            case 0x14: return .binary(try read(Int(try number(4))))
+            case 0x14:
+                let length = Int(try number(4))
+                guard length <= maxBlob else { throw DBServerError.protocolError("Bloque de \(length) bytes") }
+                return .binary(try read(length))
             case 0x26:
                 let count = Int(try number(4))
+                guard count <= maxString else { throw DBServerError.protocolError("Texto de \(count) caracteres") }
                 let bytes = try read(count * 2)
                 var units = stride(from: 0, to: bytes.count, by: 2).map { UInt16(bytes[$0]) << 8 | UInt16(bytes[$0 + 1]) }
                 if units.last == 0 { units.removeLast() }
@@ -185,7 +194,7 @@ public enum DBParse {
     public static func cues(extended blob: [UInt8], count: Int) -> [DJCue] {
         var out: [DJCue] = []
         var o = 0
-        for _ in 0..<count {
+        for _ in 0..<max(count, 0) {
             let size = le(blob, o, 4)
             guard size > 0, o + min(size, 0x14) <= blob.count else { break }
             let hot = Int(blob[safe: o + 4] ?? 0), flag = Int(blob[safe: o + 6] ?? 0)
@@ -221,7 +230,8 @@ public enum DBParse {
     public static func colorWaveform(_ tag: [UInt8]) -> [UInt16] {
         guard tag.count >= 0x18, Array(tag[0..<4]) == Array("PWV5".utf8) else { return [] }
         let header = be(tag, 4, 4)
-        let count = be(tag, 0x10, 4)
+        // Never trust the count: it can't be more than the bytes that follow the header.
+        let count = min(be(tag, 0x10, 4), max(tag.count - header, 0) / 2)
         return (0..<count).compactMap { i in
             let o = header + i * 2
             return o + 1 < tag.count ? UInt16(tag[o]) << 8 | UInt16(tag[o + 1]) : nil

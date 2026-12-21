@@ -29,7 +29,8 @@ final class FotonLink {
 
     static let serviceType = "_foton-osc._udp"
 
-    var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .remote {
+    /// A fresh install starts in «Show en esta iPad» with the demo show, so it works without a Mac on the network.
+    var mode = Mode(rawValue: UserDefaults.standard.string(forKey: "mode") ?? "") ?? .show {
         didSet {
             UserDefaults.standard.set(mode.rawValue, forKey: "mode")
             guard mode != oldValue else { return }
@@ -373,7 +374,7 @@ final class FotonLink {
         let port = status.webPort > 0 ? status.webPort : 8080
         let address = host.contains(":") && !host.contains(".") ? "[\(host)]:\(port)" : "\(host):\(port)"
         copiedShow = nil
-        await local.receive(from: address)
+        await local.receive(from: address, key: status.webKey)
         if local.message?.hasPrefix("Recibido") == true { copiedShow = local.showName }
     }
 
